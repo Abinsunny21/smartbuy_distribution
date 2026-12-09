@@ -1,0 +1,86 @@
+{% extends "templates/web.html" %}
+
+{% block title %}SmartBuy Distributors | Business Portal{% endblock %}
+
+{% block navbar %}{% endblock %}
+{% block footer %}{% endblock %}
+
+{% block head_include %}
+<link rel="stylesheet" href="/assets/smartbuy_distribution/css/smartbuy_portal.css?v=20261212.4">
+{% endblock %}
+
+{% block page_content %}
+<div class="smartbuy-portal"
+	data-authenticated="{{ 0 if frappe.session.user == 'Guest' else 1 }}"
+	data-user="{{ frappe.session.user | e }}">
+	<header class="portal-topbar">
+		<button id="portal-menu-toggle" class="portal-menu-toggle" type="button" aria-label="Toggle navigation" aria-controls="portal-sidebar" aria-expanded="false">☰</button>
+		<a class="portal-brand" href="/smartbuy" aria-label="SmartBuy home">
+			<span class="brand-mark" aria-hidden="true">SB</span>
+			<span><strong>SmartBuy Distributors</strong><small>CRM · Sales · Purchasing</small></span>
+		</a>
+		<div id="portal-global-tools" class="topbar-actions" hidden>
+			<div class="portal-search-wrap">
+				<label class="sr-only" for="portal-global-search">Search records, reports and settings</label>
+				<input id="portal-global-search" type="search" class="portal-global-search" placeholder="Search records, reports and settings" autocomplete="off" aria-controls="portal-search-results" aria-expanded="false">
+				<div id="portal-search-results" class="portal-search-results" role="listbox" aria-label="Search results" hidden></div>
+			</div>
+			<div class="portal-profile">
+				<button id="portal-profile-button" class="portal-profile-button" type="button" aria-label="Open profile menu" aria-haspopup="true" aria-expanded="false" aria-controls="portal-profile-menu">
+					<span id="portal-avatar" class="portal-avatar" aria-hidden="true">S</span>
+					<span id="portal-user" class="portal-user" hidden></span>
+					<span aria-hidden="true">▾</span>
+				</button>
+				<div id="portal-profile-menu" class="portal-profile-menu" role="menu" aria-label="Profile menu" hidden>
+					<button type="button" role="menuitem" data-profile-action="profile">My Profile</button>
+					<button id="portal-sign-out" type="button" role="menuitem">Sign out</button>
+				</div>
+			</div>
+		</div>
+		<a id="portal-login" class="button button-gold" href="/smartbuy-login?redirect-to=/smartbuy">Sign in</a>
+	</header>
+
+	<main>
+		<section id="public-home" class="public-home">
+			<div class="hero-copy">
+				<p class="eyebrow">SMARTBUY DISTRIBUTORS</p>
+				<h1>Every customer.<br>Every order.<br><span>One clear view.</span></h1>
+				<p class="hero-description">A focused workspace for customer follow-up, sales approvals, procurement, and performance reporting.</p>
+				<a class="button button-gold" href="/smartbuy-login?redirect-to=/smartbuy">Sign in to your workspace <span aria-hidden="true">→</span></a>
+				<p class="privacy-note">Business information is available only after signing in.</p>
+			</div>
+			<div class="hero-aside" aria-hidden="true">
+				<div class="hero-orbit orbit-one"></div>
+				<div class="hero-orbit orbit-two"></div>
+				<div class="hero-monogram">SB</div>
+				<div class="hero-caption"><span></span> Connected work, from enquiry to delivery</div>
+			</div>
+		</section>
+
+		<section id="authenticated-home" class="authenticated-home" hidden>
+			<a class="portal-skip-link" href="#workspace-content">Skip to content</a>
+			<aside id="portal-sidebar" class="portal-sidebar" aria-label="SmartBuy navigation">
+				<p class="sidebar-label">WORKSPACES</p>
+				<nav id="workspace-nav" class="workspace-nav" aria-label="SmartBuy workspaces"></nav>
+			</aside>
+
+			<div class="portal-main">
+				<div class="portal-heading">
+					<div>
+						<p class="eyebrow" id="workspace-eyebrow">SMARTBUY WORKSPACE</p>
+						<h1 id="workspace-title">Overview</h1>
+						<p id="workspace-description" class="workspace-description">Your permitted work, connected to live ERPNext records.</p>
+					</div>
+				</div>
+				<div id="portal-alert" class="portal-alert" role="status" aria-live="polite" hidden></div>
+				<div id="workspace-content" class="workspace-content" aria-live="polite"></div>
+				<footer class="portal-footnote">SmartBuy Distributors · customer relationships, selling, and purchasing.</footer>
+			</div>
+		</section>
+	</main>
+</div>
+{% endblock %}
+
+{% block script %}
+<script defer src="/assets/smartbuy_distribution/js/smartbuy_portal.js?v=20261212.4"></script>
+{% endblock %}

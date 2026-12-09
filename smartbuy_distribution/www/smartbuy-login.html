@@ -1,0 +1,60 @@
+{% extends "www/login.html" %}
+
+{% set login_with_email_link = frappe.get_system_settings("login_with_email_link") %}
+{% set logo = "/assets/smartbuy_distribution/images/smartbuy-mark.svg" %}
+
+{% block title %}Sign in · SmartBuy Distributors{% endblock %}
+
+{% block head_include %}
+{{ super() }}
+<link rel="stylesheet" href="/assets/smartbuy_distribution/css/smartbuy_login.css?v=20261212.4">
+{% endblock %}
+
+{% block page_content %}
+<main class="smartbuy-login">
+	<aside class="smartbuy-login-story" aria-label="SmartBuy">
+		<a class="smartbuy-login-brand" href="/smartbuy">
+			<span class="brand-mark" aria-hidden="true">SB</span>
+			<span><strong>SmartBuy Distributors</strong><small>CRM · Sales · Purchasing</small></span>
+		</a>
+		<div class="smartbuy-login-message">
+			<p class="eyebrow">SMARTBUY DISTRIBUTORS</p>
+			<h1>Every handover,<br><em>connected.</em></h1>
+			<p>Sign in to your workspace for customer follow-up, sales approvals, procurement, and performance reporting.</p>
+		</div>
+		<p class="smartbuy-login-foot">Authorized business access · Frappe and ERPNext</p>
+	</aside>
+	<section class="smartbuy-login-form" aria-label="Sign in to SmartBuy">
+		<a class="smartbuy-login-back" href="/smartbuy">← Back to SmartBuy</a>
+		{{ super() }}
+	</section>
+</main>
+{% endblock %}
+
+{% block script %}
+{{ super() }}
+<script>
+document.addEventListener("DOMContentLoaded", function () {
+	const target = new URL(window.location.href);
+	if (!target.searchParams.has("redirect-to")) {
+		target.searchParams.set("redirect-to", "/smartbuy");
+		history.replaceState(null, "", target);
+	}
+	document.querySelectorAll(".smartbuy-login .indicator").forEach(function (indicator) {
+		indicator.setAttribute("role", "status");
+		indicator.setAttribute("aria-live", "polite");
+	});
+	jQuery(document).on("ajaxError.smartbuyLogin", function (_event, xhr, settings) {
+		const requestUrl = new URL(settings.url, window.location.href);
+		const requestData = new URLSearchParams(settings.data || "");
+		if (requestUrl.pathname !== "/login" || requestData.get("cmd") !== "login") return;
+		const message = xhr.status === 401
+			? "Invalid login. Try again."
+			: xhr.status === 429
+				? "Too many attempts. Please try again later."
+				: "Sign-in could not be completed. Please retry.";
+		if (window.login?.set_invalid) login.set_invalid(message);
+	});
+});
+</script>
+{% endblock %}

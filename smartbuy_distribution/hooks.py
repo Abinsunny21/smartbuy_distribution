@@ -143,13 +143,11 @@ app_license = "mit"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+    "Opportunity": {
+        "validate": "smartbuy_distribution.Opportunity.validate_followup_date"
+    }
+}
 
 # Scheduled Tasks
 # ---------------
@@ -253,3 +251,18 @@ app_license = "mit"
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
 
+fixtures = [
+    {
+    "dt": "Custom Field",
+    "filters": [
+        [
+            "name",
+            "in",
+            [
+                "Lead-custom_customer_category",
+                "Opportunity-custom_next_followup_date",
+            ],
+        ]
+    ],
+},
+]

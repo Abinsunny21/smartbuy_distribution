@@ -1,0 +1,2707 @@
+(() => {
+	"use strict";
+
+	const root = document.querySelector(".smartbuy-portal");
+	if (!root) return;
+
+	const authenticated = root.dataset.authenticated === "1";
+	const publicHome = document.querySelector("#public-home");
+	const authenticatedHome = document.querySelector("#authenticated-home");
+	const globalTools = document.querySelector("#portal-global-tools");
+	const loginLink = document.querySelector("#portal-login");
+	const userLabel = document.querySelector("#portal-user");
+	const avatar = document.querySelector("#portal-avatar");
+	const nav = document.querySelector("#workspace-nav");
+	const content = document.querySelector("#workspace-content");
+	const alertBox = document.querySelector("#portal-alert");
+	const profileButton = document.querySelector("#portal-profile-button");
+	const profileMenu = document.querySelector("#portal-profile-menu");
+	const searchInput = document.querySelector("#portal-global-search");
+	const searchResults = document.querySelector("#portal-search-results");
+	const menuToggle = document.querySelector("#portal-menu-toggle");
+	const sidebar = document.querySelector("#portal-sidebar");
+	const user = frappe.boot?.user || {};
+	const roles = new Set();
+	const userName = user.name || root.dataset.user;
+	let isAdministrator = false;
+	let currentView = { type: "workspace", workspace: "overview" };
+	let lastDataRefresh = Date.now();
+	let workspaceLoadPromise = null;
+	let requestedWorkspace = null;
+	let viewSequence = 0;
+	let focusRefreshPromise = null;
+	const pricingRequestSequence = new WeakMap();
+	const quotationRefreshSequence = new WeakMap();
+	const searchableReadPermission = new Map();
+	const beginView = (view) => {
+		viewSequence += 1;
+		currentView = { ...view, sequence: viewSequence };
+		return viewSequence;
+	};
+	const isCurrentView = (sequence) => viewSequence === sequence;
+
+	const workspaces = [
+		{ id: "overview", label: "Overview", icon: "⌂", roles: [] },
+		{ id: "crm", label: "CRM & Follow-up", icon: "◎", roles: ["Sales User", "Sales Manager", "Management"] },
+		{ id: "selling", label: "Selling", icon: "↗", roles: ["Sales User", "Sales Manager", "Management", "Accounts User", "Accounts Manager", "Fulfillment User", "Stock User", "Delivery User"] },
+		{ id: "buying", label: "Buying", icon: "⇄", roles: ["Purchase User", "Purchase Manager", "Management", "Purchase Master Manager"] },
+		{ id: "management", label: "Management", icon: "◫", roles: ["Sales Manager", "Purchase Manager", "Management", "Accounts Manager", "Accounts User"] },
+		{ id: "admin", label: "Administration", icon: "⚙", roles: ["System Manager", "Administrator"] },
+	];
+
+	const cardDefinitions = [
+		{ name: "SmartBuy Total Leads", label: "Total Leads", group: "crm", doctype: "Lead" },
+		{ name: "SmartBuy Total Quotations", label: "Total Quotations", group: "selling", doctype: "Quotation" },
+		{ name: "SmartBuy Quotations Pending Approval", label: "Quotations Pending Approval", group: "selling", doctype: "Quotation" },
+		{ name: "SmartBuy Total Sales Orders", label: "Total Sales Orders", group: "selling", doctype: "Sales Order" },
+		{ name: "SmartBuy Total Suppliers", label: "Total Suppliers", group: "buying", doctype: "Supplier" },
+		{ name: "SmartBuy Supplier Quotations Pending Review", label: "Supplier Quotations Pending Review", group: "buying", doctype: "Supplier Quotation" },
+		{ name: "SmartBuy Purchase Orders Pending Approval", label: "Purchase Orders Pending Approval", group: "buying", doctype: "Purchase Order" },
+	];
+
+	const reportToday = frappe.datetime?.get_today?.() || new Date().toISOString().slice(0, 10);
+	const analyticsReportFilters = {
+		"Sales Analytics": [
+			{ fieldname: "tree_type", label: "Group by", fieldtype: "Select", options: ["Customer Group", "Customer", "Item Group", "Item", "Territory", "Order Type", "Project"], default: "Customer Group", reqd: true },
+			{ fieldname: "entity", label: "Entity names (comma-separated)", fieldtype: "Data", default: "" },
+			{ fieldname: "doc_type", label: "Based on", fieldtype: "Select", options: ["Sales Order", "Delivery Note", "Sales Invoice"], default: "Sales Invoice", reqd: true },
+			{ fieldname: "value_quantity", label: "Value or quantity", fieldtype: "Select", options: ["Value", "Quantity"], default: "Value", reqd: true },
+			{ fieldname: "from_date", label: "From date", fieldtype: "Date", default: `${reportToday.slice(0, 4)}-01-01`, reqd: true },
+			{ fieldname: "to_date", label: "To date", fieldtype: "Date", default: reportToday, reqd: true },
+			{ fieldname: "company", label: "Company", fieldtype: "Data", default: frappe.boot?.sysdefaults?.company || "", reqd: true },
+			{ fieldname: "range", label: "Period", fieldtype: "Select", options: ["Weekly", "Monthly", "Quarterly", "Yearly"], default: "Monthly", reqd: true },
+			{ fieldname: "curves", label: "Chart series", fieldtype: "Select", options: ["all", "non-zeros", "total"], default: "all", reqd: true },
+			{ fieldname: "show_aggregate_value_from_subsidiary_companies", label: "Include subsidiary companies", fieldtype: "Check", default: 0 },
+		],
+		"Purchase Analytics": [
+			{ fieldname: "tree_type", label: "Group by", fieldtype: "Select", options: ["Supplier Group", "Supplier", "Item Group", "Item"], default: "Supplier", reqd: true },
+			{ fieldname: "entity", label: "Entity names (comma-separated)", fieldtype: "Data", default: "" },
+			{ fieldname: "doc_type", label: "Based on", fieldtype: "Select", options: ["Purchase Order", "Purchase Receipt", "Purchase Invoice"], default: "Purchase Invoice", reqd: true },
+			{ fieldname: "value_quantity", label: "Value or quantity", fieldtype: "Select", options: ["Value", "Quantity"], default: "Value", reqd: true },
+			{ fieldname: "from_date", label: "From date", fieldtype: "Date", default: `${reportToday.slice(0, 4)}-01-01`, reqd: true },
+			{ fieldname: "to_date", label: "To date", fieldtype: "Date", default: reportToday, reqd: true },
+			{ fieldname: "company", label: "Company", fieldtype: "Data", default: frappe.boot?.sysdefaults?.company || "", reqd: true },
+			{ fieldname: "range", label: "Period", fieldtype: "Select", options: ["Weekly", "Monthly", "Quarterly", "Yearly"], default: "Monthly", reqd: true },
+			{ fieldname: "curves", label: "Chart series", fieldtype: "Select", options: ["select", "all", "non-zeros", "total"], default: "select", reqd: true },
+		],
+	};
+
+	const recordDefinitions = {
+		Lead: ["name", "lead_name", "company_name", "source", "status", "custom_customer_category", "modified"],
+		Opportunity: ["name", "party_name", "opportunity_owner", "status", "transaction_date", "custom_next_followup_date", "modified"],
+		Customer: ["name", "customer_name", "customer_group", "territory", "modified"],
+		Contact: ["name", "first_name", "last_name", "email_id", "phone", "modified"],
+		Quotation: ["name", "party_name", "transaction_date", "valid_till", "grand_total", "workflow_state", "status"],
+		"Sales Order": ["name", "customer_name", "transaction_date", "delivery_date", "grand_total", "per_delivered", "per_billed", "status"],
+		"Delivery Note": ["name", "customer_name", "posting_date", "grand_total", "status"],
+		"Sales Invoice": ["name", "customer_name", "posting_date", "grand_total", "outstanding_amount", "status"],
+		"Purchase Invoice": ["name", "supplier", "posting_date", "grand_total", "outstanding_amount", "status"],
+		Supplier: ["name", "supplier_name", "supplier_group", "supplier_type", "modified"],
+		"Material Request": ["name", "transaction_date", "material_request_type", "status", "company"],
+		"Request for Quotation": ["name", "transaction_date", "status", "company"],
+		"Supplier Quotation": ["name", "supplier", "transaction_date", "valid_till", "grand_total", "custom_review_completed", "status"],
+		"Purchase Order": ["name", "supplier", "transaction_date", "grand_total", "workflow_state", "status"],
+		"Purchase Receipt": ["name", "supplier", "posting_date", "grand_total", "status"],
+		"Payment Entry": ["name", "payment_type", "party_type", "party", "posting_date", "paid_amount", "received_amount", "docstatus"],
+		Item: ["name", "item_name", "item_group", "stock_uom", "is_stock_item", "disabled"],
+		Warehouse: ["name", "warehouse_name", "company", "is_group", "disabled"],
+		"Stock Entry": ["name", "posting_date", "stock_entry_type", "from_warehouse", "to_warehouse", "docstatus"],
+		"Stock Ledger Entry": ["name", "posting_date", "item_code", "warehouse", "actual_qty", "voucher_type", "voucher_no"],
+		Account: ["name", "account_name", "account_type", "company", "is_group", "disabled"],
+		"Journal Entry": ["name", "posting_date", "voucher_type", "total_debit", "total_credit", "docstatus"],
+	};
+
+	const searchableCreateActions = [
+		{ label: "New Lead", doctype: "Lead" },
+		{ label: "New Opportunity", doctype: "Opportunity" },
+		{ label: "New Customer", doctype: "Customer" },
+		{ label: "New Contact", doctype: "Contact" },
+		{ label: "New Quotation", doctype: "Quotation" },
+		{ label: "New Sales Order", doctype: "Sales Order" },
+		{ label: "New Sales Invoice", doctype: "Sales Invoice" },
+		{ label: "New Supplier", doctype: "Supplier" },
+		{ label: "New Material Request", doctype: "Material Request" },
+		{ label: "New Request for Quotation", doctype: "Request for Quotation" },
+		{ label: "New Supplier Quotation", doctype: "Supplier Quotation" },
+		{ label: "New Purchase Order", doctype: "Purchase Order" },
+		{ label: "New Purchase Receipt", doctype: "Purchase Receipt" },
+		{ label: "New Purchase Invoice", doctype: "Purchase Invoice" },
+		{ label: "New Payment Entry", doctype: "Payment Entry" },
+	];
+
+	const pageDefinitions = {
+		crm: {
+			title: "CRM & Follow-up",
+			description: "Work with permitted customer enquiries and Opportunities. Follow-up activity is read from the existing SmartBuy report.",
+			doctypes: ["Lead", "Opportunity", "Customer", "Contact"],
+		},
+		selling: {
+			title: "Selling",
+			description: "Review quotations, approvals, orders, delivery, billing, and collection using live ERPNext records.",
+			doctypes: ["Quotation", "Sales Order", "Delivery Note", "Sales Invoice", "Payment Entry"],
+		},
+		buying: {
+			title: "Buying",
+			description: "Review suppliers, requests, supplier offers, purchase approvals, and receipts.",
+			doctypes: ["Supplier", "Contact", "Material Request", "Request for Quotation", "Supplier Quotation", "Purchase Order", "Purchase Receipt", "Purchase Invoice"],
+		},
+		management: {
+			title: "Management",
+			description: "Configured SmartBuy metrics and reports, filtered by your ERPNext permissions.",
+			doctypes: [],
+		},
+		admin: {
+			title: "Administration",
+			description: "Permission-checked Frappe configuration records and operational reports.",
+			doctypes: ["User", "Role", "Workflow", "Report", "Number Card", "Dashboard Chart"],
+			settings: ["System Settings", "Website Settings", "Global Defaults"],
+		},
+	};
+
+	const formatLabel = (field) => field
+		.replace(/_/g, " ")
+		.replace(/\b\w/g, (letter) => letter.toUpperCase());
+
+	const escapeHtml = (value) => String(value ?? "")
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&#39;");
+
+	const showAlert = (message, action = null) => {
+		alertBox.replaceChildren();
+		if (!message) {
+			alertBox.hidden = true;
+			return;
+		}
+		const text = document.createElement("span");
+		text.textContent = message;
+		alertBox.appendChild(text);
+		if (action) {
+			const button = document.createElement("button");
+			button.type = "button";
+			button.className = "portal-alert-action";
+			button.textContent = action.label;
+			button.addEventListener("click", action.onClick);
+			alertBox.appendChild(button);
+		}
+		alertBox.hidden = false;
+	};
+
+	const isSessionExpired = (error) => {
+		const exception = error?.responseJSON?.exc_type || error?.responseJSON?.exception || error?.exception || "";
+		const message = error?.responseJSON?.message || error?.message || "";
+		return error?.status === 401
+			|| error?.response?.status === 401
+			|| /AuthenticationError|NotLoggedInError|SessionExpired/i.test(exception)
+			|| /session expired|not logged in|authentication required/i.test(message);
+	};
+
+	const call = async (method, args = {}) => {
+		if (!window.frappe?.csrf_token) throw new Error("The signed-in ERPNext session is unavailable. Refresh and sign in again.");
+		const body = new URLSearchParams();
+		Object.entries(args).forEach(([key, value]) => {
+			if (value === undefined) return;
+			body.set(key, value !== null && typeof value === "object" ? JSON.stringify(value) : String(value));
+		});
+		const headers = new Headers({
+			Accept: "application/json",
+			"Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+			"X-Frappe-CMD": method,
+			"X-Frappe-CSRF-Token": frappe.csrf_token,
+		});
+		try {
+			const response = await fetch(`/api/method/${encodeURIComponent(method)}`, {
+				method: "POST",
+				credentials: "same-origin",
+				headers,
+				body,
+			});
+			const responseText = await response.text();
+			let payload;
+			try {
+				payload = JSON.parse(responseText);
+			} catch {
+				payload = null;
+			}
+			if (!response.ok || payload?.exc_type || payload?.exception) {
+				const error = new Error(payload?.message || `Request failed with status ${response.status}.`);
+				error.status = response.status;
+				error.response = { status: response.status };
+				error.responseJSON = payload;
+				error.responseText = responseText;
+				throw error;
+			}
+			if (!payload) throw new Error("The server returned an unreadable response. Please retry.");
+			if (payload.docs || payload.docinfo) window.frappe?.model?.sync?.(payload);
+			return payload.message ?? payload.docs;
+		} catch (error) {
+			if (isSessionExpired(error)) {
+				showAlert("Your session expired. Sign in again to continue.", {
+					label: "Sign in",
+					onClick: () => location.assign("/smartbuy-login?redirect-to=/smartbuy"),
+				});
+			}
+			throw error;
+		}
+	};
+
+	const hasPermission = async (doctype, permission, name = "") => {
+		const result = await call("frappe.client.has_permission", {
+			doctype,
+			docname: name,
+			perm_type: permission,
+		});
+		return result?.has_permission === true;
+	};
+
+	const permissionDenied = () => Object.assign(
+		new Error("You don’t have permission to access this item."),
+		{ status: 403 },
+	);
+
+	const canSearchDoctype = async (doctype) => {
+		const cached = searchableReadPermission.get(doctype);
+		if (cached && cached.expiresAt > Date.now()) return cached.allowed;
+		const allowed = await hasPermission(doctype, "read");
+		searchableReadPermission.set(doctype, { allowed, expiresAt: Date.now() + 60_000 });
+		return allowed;
+	};
+
+	const hasWorkspace = (workspace) => isAdministrator
+		|| workspace.roles.length === 0
+		|| workspace.roles.some((role) => roles.has(role));
+
+	const slugify = (text) => text.toLowerCase().replaceAll(" ", "-");
+
+	const deskHref = (doctype, name = "") => {
+		const path = `/app/${slugify(doctype)}`;
+		return name ? `${path}/${encodeURIComponent(name)}` : path;
+	};
+
+	const isStatusField = (field) => ["status", "workflow_state", "followup_status", "activity_status"].includes(field);
+
+	const statusClass = (value) => {
+		const text = String(value || "").toLowerCase();
+		if (/(approved|ordered|completed|active|delivered|paid|closed)/.test(text)) return "status-good";
+		if (/(pending|overdue|returned|draft|open|due today|review)/.test(text)) return "status-warn";
+		if (/(rejected|cancelled|inactive|expired|lost)/.test(text)) return "status-bad";
+		return "";
+	};
+
+	const formatValue = (field, value) => {
+		if (value === null || value === undefined || value === "") return "—";
+		if (field === "custom_review_completed") return value ? "Complete" : "Pending review";
+		if (["grand_total", "outstanding_amount", "paid_amount", "received_amount"].includes(field) && typeof value === "number") {
+			return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value);
+		}
+		if (field === "per_delivered" || field === "per_billed") return `${Number(value).toFixed(1)}%`;
+		return String(value);
+	};
+
+	const getToday = () => frappe.datetime?.get_today?.() || new Date().toISOString().slice(0, 10);
+	const getFutureDate = (days) => {
+		const date = new Date(`${getToday()}T12:00:00`);
+		date.setDate(date.getDate() + days);
+		return date.toISOString().slice(0, 10);
+	};
+
+	const cardValue = async (definition) => {
+		if (!await hasPermission("Number Card", "read", definition.name)) throw permissionDenied();
+		const card = await call("frappe.client.get", { doctype: "Number Card", name: definition.name });
+		const filters = JSON.parse(card.filters_json || "[]");
+		const value = await call("frappe.desk.doctype.number_card.number_card.get_result", {
+			doc: card,
+			filters,
+		});
+		return { value, filters };
+	};
+
+	const renderMetricCards = async (target, group = null) => {
+		const visible = cardDefinitions.filter((card) => !group || card.group === group);
+		target.innerHTML = `<div class="metric-grid">${visible.map((card, index) => `
+			<button class="metric-card" type="button" data-card-index="${cardDefinitions.indexOf(card)}" aria-label="Open ${escapeHtml(card.label)}">
+				<span class="metric-label">${escapeHtml(card.label)}</span>
+				<strong class="metric-value" data-card-value="${cardDefinitions.indexOf(card)}">…</strong>
+				<span class="metric-state" data-card-state="${cardDefinitions.indexOf(card)}">Loading configured count</span>
+			</button>`).join("")}</div>`;
+
+		let retryNeeded = false;
+		await Promise.all(visible.map(async (card) => {
+			const index = cardDefinitions.indexOf(card);
+			const valueElement = target.querySelector(`[data-card-value="${index}"]`);
+			const stateElement = target.querySelector(`[data-card-state="${index}"]`);
+			try {
+				const result = await cardValue(card);
+				if (valueElement) valueElement.textContent = new Intl.NumberFormat("en-IN").format(Number(result.value || 0));
+				if (stateElement) stateElement.textContent = "";
+				card._filters = result.filters;
+			} catch (error) {
+				if (valueElement) valueElement.textContent = "—";
+				if (stateElement) stateElement.textContent = permissionError(error) ? "Access restricted" : "Unavailable";
+				if (valueElement) valueElement.closest(".metric-card")?.setAttribute("title", errorMessage(error));
+				if (!permissionError(error)) retryNeeded = true;
+			}
+		}));
+		if (retryNeeded && target.isConnected) {
+			showAlert("Some metrics could not be loaded.", {
+				label: "Retry",
+				onClick: async (event) => {
+					event.currentTarget.disabled = true;
+					showAlert("");
+					await renderMetricCards(target, group);
+				},
+			});
+		}
+	};
+
+	const permissionError = (error) => {
+		const exception = error?.responseJSON?.exception || error?.responseJSON?.exc_type || error?.exception || "";
+		const message = error?.responseJSON?._server_messages || error?.responseJSON?.message || error?.message || "";
+		return error?.status === 403
+			|| error?.response?.status === 403
+		|| /PermissionError/.test(exception)
+		|| /permission|not permitted|not allowed|access denied/i.test(String(message));
+	};
+
+	const errorMessage = (error) => {
+		if (permissionError(error)) return "You don’t have permission to access this item.";
+		const source = error?.responseJSON?._server_messages
+			?? error?.responseJSON?.message
+			?? error?.responseText
+			?? error?.message
+			?? error?.exc
+			?? error?.exception;
+		const readable = (value) => {
+			if (Array.isArray(value)) return value.map(readable).filter(Boolean).join(" ");
+			if (value && typeof value === "object") {
+				return readable(value._server_messages ?? value.message ?? value.exception ?? value.exc_type);
+			}
+			if (typeof value !== "string") return "";
+			const text = value.trim();
+			if (!text) return "";
+			try {
+				const parsed = JSON.parse(text);
+				if (parsed !== value) return readable(parsed) || "The request could not be completed. Please retry.";
+			} catch {}
+			const clean = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+			if (/^[\[{]/.test(clean)) return "The request could not be completed. Please retry.";
+			if (/Invalid Request/i.test(clean)) return "The request was rejected. Check your session and try again.";
+			if (/frappe\.(?:exceptions|model)\./i.test(clean)) return "The request could not be completed. Please retry.";
+			return clean;
+		};
+		const message = readable(source) || "The request could not be completed. Please retry.";
+		return message.length > 240 ? `${message.slice(0, 237)}…` : message;
+	};
+
+	const emptyState = (title, message) => `
+		<div class="empty-state"><strong>${escapeHtml(title)}</strong>${escapeHtml(message)}</div>`;
+
+	const isNumericColumn = (fieldname, value) =>
+		/(?:amount|rate|total|qty|quantity|outstanding|paid|received|commission|percent|margin|balance|price|delivered|billed)/i.test(fieldname)
+		&& value !== null
+		&& value !== undefined
+		&& value !== "";
+
+	const buildTable = (doctype, rows, columns) => {
+		if (!rows.length) return emptyState("No matching records", "There are no records visible in this view under your current permissions.");
+		const workflowEnabled = ["Quotation", "Purchase Order"].includes(doctype);
+		const headings = columns.map((field) => `<th scope="col" class="${isNumericColumn(field, 0) ? "numeric-cell" : ""}">${escapeHtml(formatLabel(field))}</th>`).join("");
+		const body = rows.map((row) => {
+			const cells = columns.map((field) => {
+				const value = row[field];
+				const formatted = escapeHtml(formatValue(field, value));
+				return `<td class="${isNumericColumn(field, value) ? "numeric-cell" : ""}">${isStatusField(field) ? `<span class="status-pill ${statusClass(value)}">${formatted}</span>` : formatted}</td>`;
+			}).join("");
+			const name = escapeHtml(row.name);
+			const reportAction = doctype === "Report"
+				? `<button class="table-action" type="button" data-open-report="${name}">Open report</button>`
+				: "";
+			const chartAction = doctype === "Dashboard Chart"
+				? `<button class="table-action" type="button" data-open-chart="${name}">Open chart</button>`
+				: "";
+			const metricAction = doctype === "Number Card" && cardDefinitions.some((card) => card.name === row.name)
+				? `<button class="table-action" type="button" data-card-name="${name}">View metric</button>`
+				: "";
+			return `<tr>${cells}<td>
+				<button class="table-action" type="button" data-record-doctype="${escapeHtml(doctype)}" data-record-name="${name}">Open record</button>
+				${reportAction}${chartAction}${metricAction}
+				${workflowEnabled ? `<button class="table-action" type="button" data-workflow-doctype="${escapeHtml(doctype)}" data-workflow-name="${name}">Workflow actions</button>` : ""}
+			</td></tr>`;
+		}).join("");
+		return `<div class="data-table-wrap"><table class="data-table">
+			<thead><tr>${headings}<th scope="col">Actions</th></tr></thead><tbody>${body}</tbody>
+		</table></div>`;
+	};
+
+	const getRecords = (doctype, filters = [], fields = null, pageLength = 12, limitStart = 0, orderBy = "modified desc", orFilters = []) => call("frappe.client.get_list", {
+		doctype,
+		fields: fields || recordDefinitions[doctype] || ["name", "modified"],
+		filters,
+		or_filters: orFilters,
+		order_by: orderBy,
+		limit_start: limitStart,
+		limit_page_length: pageLength,
+	});
+
+	const section = (title, description, body, action = "") => `
+		<section class="section-card">
+			<div class="section-heading">
+				<div><h2>${escapeHtml(title)}</h2><p>${escapeHtml(description)}</p></div>
+				${action}
+			</div>
+			${body}
+		</section>`;
+
+	const deskAction = (doctype) => `<a class="button button-light" href="${escapeHtml(deskHref(doctype))}">Open ${escapeHtml(doctype)} in Desk</a>`;
+
+	const renderQuickActions = async (workspace, sequence) => {
+		const doctypes = pageDefinitions[workspace]?.doctypes || [];
+		let permissions;
+		try {
+			permissions = await Promise.all(doctypes.map((doctype) => hasPermission(doctype, "create")));
+		} catch (error) {
+			if (isCurrentView(sequence)) showAlert(`Create permissions could not be checked. ${errorMessage(error)}`);
+			return;
+		}
+		if (!isCurrentView(sequence)) return;
+		const actions = doctypes.filter((doctype, index) => permissions[index]).map((doctype) =>
+			`<button class="button button-light" type="button" data-portal-doctype="${escapeHtml(doctype)}">New ${escapeHtml(doctype)}</button>`).join("");
+		if (!actions) return;
+		content.insertAdjacentHTML("beforeend", section(
+			"Create a record",
+			"New actions appear only when Frappe confirms create permission; server validation still applies on save.",
+			`<div class="portal-action-toolbar">${actions}</div>`,
+		));
+	};
+
+	const renderAdminSettings = async (settings, sequence) => {
+		const accessible = [];
+		const failures = [];
+		for (const doctype of settings || []) {
+			if (!isCurrentView(sequence)) return;
+			try {
+				if (await hasPermission(doctype, "read", doctype)) accessible.push(doctype);
+			} catch (error) {
+				failures.push(`${doctype}: ${errorMessage(error)}`);
+			}
+			if (!isCurrentView(sequence)) return;
+		}
+		const actions = accessible.map((doctype) => `
+			<button class="button button-light" type="button" data-singleton-doctype="${escapeHtml(doctype)}">${escapeHtml(doctype)}</button>`).join("");
+		content.insertAdjacentHTML("beforeend", section(
+			"Settings",
+			failures.length ? `Some setting checks failed: ${failures.join(" · ")}` : "Open settings using the existing Frappe permission and save APIs.",
+			actions || emptyState(failures.length ? "Settings unavailable" : "No settings available", failures.length ? "Could not verify access to some settings." : "No configured setting documents are readable by this user."),
+		));
+	};
+
+	const renderAnalyticsEntry = (reportName, title, sequence) => {
+		if (!isCurrentView(sequence)) return;
+		content.insertAdjacentHTML("beforeend", section(
+			title,
+			"Open the saved report in SmartBuy with editable, temporary view filters.",
+			`<button class="button button-light" type="button" data-open-report="${escapeHtml(reportName)}">Open ${escapeHtml(title)}</button>`,
+		));
+	};
+
+	const loadMetaBundle = async (doctype) => {
+		const bundle = await call("frappe.desk.form.load.getdoctype", { doctype });
+		const docs = Array.isArray(bundle) ? bundle : [];
+		const meta = docs.find((doc) => doc.name === doctype);
+		if (!meta) throw new Error(`Metadata for ${doctype} is unavailable.`);
+		return { meta, docs };
+	};
+
+	const fieldPermission = (meta, field, permission, doc) => {
+		const level = Number(field.permlevel || 0);
+		if (isAdministrator) return true;
+		return (meta.permissions || []).some((rule) =>
+			roles.has(rule.role)
+			&& Number(rule.permlevel || 0) === level
+			&& Boolean(rule[permission])
+			&& (!rule.if_owner || doc.owner === userName));
+	};
+
+	const permittedListFields = async (doctype, requestedFields) => {
+		const { meta } = await loadMetaBundle(doctype);
+		const allowed = requestedFields.filter((fieldname) => {
+			if (["name", "modified"].includes(fieldname)) return true;
+			const field = (meta.fields || []).find((candidate) => candidate.fieldname === fieldname);
+			return field && fieldPermission(meta, field, "read", {});
+		});
+		return allowed.includes("name") ? allowed : ["name", ...allowed];
+	};
+
+	const renderFieldControl = (field, value, editable, childIndex = null, dynamicLinkDoctype = "", forceRequired = false) => {
+		const fieldName = escapeHtml(field.fieldname);
+		const key = childIndex === null
+			? `data-editor-field="${fieldName}"`
+			: `data-child-field="${fieldName}" data-child-index="${childIndex}"`;
+		const label = escapeHtml(field.label || formatLabel(field.fieldname));
+		const requiredField = Boolean(field.reqd || forceRequired);
+		const required = editable && requiredField ? "required" : "";
+		const readonly = editable ? "" : "readonly";
+		const disabled = editable ? "" : "disabled";
+		let rawInputValue = value ?? field.default ?? "";
+		if (field.fieldtype === "Date" && ["Today", "__today"].includes(rawInputValue)) rawInputValue = getToday();
+		if (field.fieldtype === "Datetime" && ["Now", "__now"].includes(rawInputValue)) {
+			rawInputValue = frappe.datetime?.now_datetime?.() || new Date().toISOString().slice(0, 16).replace("T", " ");
+		}
+		const inputValue = field.fieldtype === "Datetime" && rawInputValue
+			? String(rawInputValue).replace(" ", "T").slice(0, 16)
+			: field.fieldtype === "Time" && rawInputValue
+				? String(rawInputValue).match(/(?:^|[T\s])(\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?$/)?.[1] ?? rawInputValue
+			: rawInputValue;
+		const typeMap = {
+			Date: "date",
+			Datetime: "datetime-local",
+			Time: "time",
+			Int: "number",
+			Float: "number",
+			Currency: "number",
+			Percent: "number",
+		};
+		let control = "";
+		if (field.fieldtype === "Check") {
+			const checked = inputValue === true || inputValue === 1 || ["1", "true", "yes"].includes(String(inputValue).toLowerCase());
+			control = `<input type="checkbox" ${key} ${checked ? "checked" : ""} ${disabled}>`;
+		} else if (field.fieldtype === "Select") {
+			const options = String(field.options || "").split("\n").filter((option) => option !== "");
+			control = `<select ${key} ${required} ${disabled}><option value="">Choose…</option>${options.map((option) =>
+				`<option value="${escapeHtml(option)}" ${String(inputValue) === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select>`;
+		} else if (["Text", "Small Text", "Long Text", "Code", "HTML Editor"].includes(field.fieldtype)) {
+			control = `<textarea ${key} ${required} ${readonly}>${escapeHtml(inputValue)}</textarea>`;
+		} else {
+			const inputType = typeMap[field.fieldtype] || (field.fieldtype === "Link" || field.fieldtype === "Dynamic Link" ? "text" : "text");
+			const step = field.fieldtype === "Time"
+				? 'step="1"'
+				: ["Int", "Float", "Currency", "Percent"].includes(field.fieldtype) ? 'step="any"' : "";
+			const linkDoctype = field.fieldtype === "Dynamic Link" ? dynamicLinkDoctype : field.options;
+			const listId = ["Link", "Dynamic Link"].includes(field.fieldtype) && linkDoctype
+				? `list="link-options-${fieldName}-${childIndex ?? "parent"}"` : "";
+			const datalist = ["Link", "Dynamic Link"].includes(field.fieldtype) && linkDoctype
+				? `<datalist id="link-options-${fieldName}-${childIndex ?? "parent"}"></datalist>` : "";
+			control = `<input type="${inputType}" ${key} value="${escapeHtml(inputValue)}" ${required} ${readonly} ${step} ${listId}
+				${linkDoctype ? `data-link-doctype="${escapeHtml(linkDoctype)}"` : ""}>${datalist}`;
+		}
+		return `<label class="portal-field"><span>${label}${requiredField ? " *" : ""}</span>${control}</label>`;
+	};
+
+	const renderEditorBody = (doc, meta, bundle, canWrite) => {
+		const controls = [];
+		for (const field of meta.fields || []) {
+			if (field.hidden || field.fieldtype === "Section Break" || field.fieldtype === "Column Break" || field.fieldtype === "Tab Break") continue;
+			if (!fieldPermission(meta, field, "read", doc)) continue;
+			if (field.fieldtype === "Table") {
+				const childMeta = bundle.find((candidate) => candidate.name === field.options);
+				if (!childMeta) continue;
+				const rows = Array.isArray(doc[field.fieldname]) ? doc[field.fieldname] : [];
+				const canEditRows = canWrite && !field.read_only && (doc.docstatus !== 1 || field.allow_on_submit);
+				const rowFields = (childMeta.fields || []).filter((childField) =>
+					!childField.hidden
+					&& childField.fieldtype !== "Section Break"
+					&& childField.fieldtype !== "Column Break"
+					&& childField.fieldtype !== "Tab Break"
+					&& fieldPermission(meta, childField, "read", doc)
+					&& !["Table", "Button", "HTML", "Attach", "Attach Image", "Signature", "Password"].includes(childField.fieldtype));
+				if (!rowFields.length) continue;
+				const rowHtml = rows.map((row, index) => `
+					<fieldset class="portal-child-row">
+						<legend>${escapeHtml(field.label || field.options)} ${index + 1}</legend>
+						<div class="portal-form-grid">${rowFields.map((childField) => {
+							const allowed = canEditRows
+								&& !childField.read_only
+								&& (doc.docstatus !== 1 || childField.allow_on_submit)
+								&& fieldPermission(meta, childField, "write", doc);
+							return renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options]);
+						}).join("")}</div>
+						${canEditRows ? `<button class="table-action" type="button" data-remove-child="${escapeHtml(field.fieldname)}" data-child-index="${index}">Remove row</button>` : ""}
+					</fieldset>`).join("");
+				controls.push(`<section class="portal-child-table" data-child-table="${escapeHtml(field.fieldname)}">
+					<div class="section-heading"><h3>${escapeHtml(field.label || field.options)}</h3>
+						${canEditRows ? `<button class="button button-light" type="button" data-add-child="${escapeHtml(field.fieldname)}">Add row</button>` : ""}
+					</div>
+					${rowHtml || `<p class="empty-state">No rows have been added.</p>`}
+				</section>`);
+				continue;
+			}
+			if (["Button", "HTML", "Attach", "Attach Image", "Signature", "Password", "Table MultiSelect"].includes(field.fieldtype)) continue;
+			const allowed = canWrite
+				&& !field.read_only
+				&& (doc.docstatus !== 1 || field.allow_on_submit)
+				&& fieldPermission(meta, field, "write", doc);
+			const forceRequired = doc.doctype === "Customer" && ["customer_group", "territory"].includes(field.fieldname);
+			controls.push(renderFieldControl(field, doc[field.fieldname], allowed, null, doc[field.options], forceRequired));
+		}
+		return controls.join("");
+	};
+
+	const syncEditorValue = (input, doc) => {
+		const value = input.type === "checkbox"
+			? (input.checked ? 1 : 0)
+			: input.type === "number"
+				? (input.value === "" ? null : Number(input.value))
+				: input.value;
+		if (input.dataset.childField) {
+			const index = Number(input.dataset.childIndex);
+			const tableName = input.closest(".portal-child-table")?.dataset.childTable;
+			if (tableName && doc[tableName]?.[index]) doc[tableName][index][input.dataset.childField] = value;
+		} else if (input.dataset.editorField) {
+			doc[input.dataset.editorField] = value;
+		}
+	};
+
+	const setupLinkInputs = (form) => {
+		form.querySelectorAll("[data-link-doctype]").forEach((input) => {
+			input.addEventListener("input", () => {
+				clearTimeout(input.lookupTimer);
+				const query = input.value.trim();
+				const list = input.list;
+				if (!list || query.length < 2) {
+					if (list) list.replaceChildren();
+					return;
+				}
+				input.lookupTimer = setTimeout(async () => {
+					const sequence = (input.lookupSequence || 0) + 1;
+					input.lookupSequence = sequence;
+					try {
+						const rows = await call("frappe.desk.search.search_link", {
+							doctype: input.dataset.linkDoctype,
+							txt: query,
+							page_length: 10,
+						});
+						if (sequence !== input.lookupSequence || !input.isConnected) return;
+						list.innerHTML = (rows || []).map((row) =>
+							`<option value="${escapeHtml(row.value)}">${escapeHtml(row.label || row.value)}</option>`).join("");
+					} catch (error) {
+						const feedback = form.querySelector(".form-feedback");
+						if (feedback) feedback.textContent = `Link lookup failed. ${errorMessage(error)}`;
+					}
+				}, 250);
+			});
+		});
+	};
+
+	const loadQuotationItemDetails = async (form, doc, rowIndex, partyDetails, parentRequestIsCurrent = () => true) => {
+		const row = doc.items?.[rowIndex];
+		const status = form.querySelector("#item-pricing-status");
+		if (!row || !status) return;
+		if (!doc.party_name || !doc.company || !row.item_code) {
+			status.textContent = "Select a Customer, Company, and Item to load ERPNext pricing.";
+			return;
+		}
+		const sequence = (pricingRequestSequence.get(row) || 0) + 1;
+		pricingRequestSequence.set(row, sequence);
+		const contextKey = JSON.stringify([
+			doc.party_name,
+			doc.company,
+			doc.transaction_date,
+			doc.selling_price_list,
+			doc.currency,
+			row.item_code,
+			row.qty,
+			row.uom,
+			row.conversion_factor,
+		]);
+		const isCurrentRequest = (parentRequestIsCurrent = () => true) => pricingRequestSequence.get(row) === sequence
+			&& parentRequestIsCurrent()
+			&& form.isConnected
+			&& doc.items?.[rowIndex] === row
+			&& JSON.stringify([
+				doc.party_name,
+				doc.company,
+				doc.transaction_date,
+				doc.selling_price_list,
+				doc.currency,
+				row.item_code,
+				row.qty,
+				row.uom,
+				row.conversion_factor,
+			]) === contextKey;
+		status.textContent = `Loading ERPNext price for ${row.item_code}…`;
+		try {
+			if (!partyDetails) throw new Error("Customer pricing context is unavailable. Change the customer or retry.");
+			if (!isCurrentRequest(parentRequestIsCurrent)) return;
+			["customer_group", "territory"].forEach((field) => {
+				if (partyDetails[field] !== undefined) doc[field] = partyDetails[field];
+			});
+			const priceDetails = await call("erpnext.stock.get_item_details.get_item_details", {
+				doc: { ...doc },
+				args: {
+					doctype: "Quotation",
+					company: doc.company,
+					customer: doc.party_name,
+					quotation_to: doc.quotation_to || "Customer",
+					item_code: row.item_code,
+					qty: row.qty || 1,
+					transaction_date: doc.transaction_date,
+					price_list: doc.selling_price_list || partyDetails.selling_price_list,
+					price_list_currency: doc.price_list_currency || partyDetails.price_list_currency,
+					plc_conversion_rate: doc.plc_conversion_rate || 1,
+					currency: doc.currency || partyDetails.currency,
+					conversion_rate: doc.conversion_rate || 1,
+					uom: row.uom,
+					conversion_factor: row.conversion_factor,
+					warehouse: row.warehouse,
+					set_warehouse: doc.set_warehouse,
+					stock_qty: row.stock_qty,
+					net_rate: row.rate,
+					base_net_rate: row.base_net_rate,
+					item_tax_template: row.item_tax_template,
+					tax_category: doc.tax_category,
+					child_doctype: row.doctype || "Quotation Item",
+					child_docname: row.name,
+					ignore_pricing_rule: doc.ignore_pricing_rule || 0,
+					order_type: doc.order_type,
+					is_pos: 0,
+					is_return: 0,
+				},
+			});
+			if (!isCurrentRequest(parentRequestIsCurrent)) return;
+			const itemFields = [
+				"item_code", "item_name", "description", "item_group", "brand", "uom", "stock_uom",
+				"conversion_factor", "stock_qty", "price_list_rate", "base_price_list_rate", "rate", "amount",
+				"discount_percentage", "discount_amount", "base_rate", "base_amount", "warehouse",
+				"item_tax_template", "item_tax_rate", "income_account", "cost_center", "margin_type",
+				"margin_rate_or_amount", "pricing_rules", "blanket_order_rate",
+			];
+			itemFields.forEach((field) => {
+				if (priceDetails[field] !== undefined) row[field] = priceDetails[field];
+			});
+			row.qty = Number(row.qty || 1);
+			row.price_list_rate = Number(priceDetails.price_list_rate ?? row.price_list_rate ?? 0);
+			[
+				"customer_name", "customer_group", "territory", "contact_person", "contact_email", "contact_mobile",
+				"customer_address", "address_display", "shipping_address_name", "shipping_address",
+				"company_address", "company_address_display", "tax_category", "taxes_and_charges",
+				"payment_terms_template", "sales_team",
+			].forEach((field) => {
+				if (partyDetails[field] !== undefined) doc[field] = partyDetails[field];
+			});
+			const setCalculatedRate = () => {
+				const margin = Number(row.margin_rate_or_amount || 0);
+				let rate = Number(row.price_list_rate || 0);
+				if (row.margin_type === "Percentage") rate += rate * margin / 100;
+				else rate += margin;
+				if (Number(row.discount_amount) > 0) rate -= Number(row.discount_amount);
+				else if (Number(row.discount_percentage) > 0) rate *= 1 - Number(row.discount_percentage) / 100;
+				row.rate = Math.max(0, rate);
+				row.amount = row.rate * row.qty;
+				row.base_rate = row.rate * Number(doc.conversion_rate || 1);
+				row.base_amount = row.amount * Number(doc.conversion_rate || 1);
+			};
+			setCalculatedRate();
+			const pricingRows = (doc.items || []).map((item, index) => ({
+				row: item,
+				payload: {
+					doctype: item.doctype || "Quotation Item",
+					name: item.name || `portal-row-${index}`,
+					child_docname: item.name || `portal-row-${index}`,
+					item_code: item.item_code,
+					item_group: item.item_group,
+					brand: item.brand,
+					qty: item.qty,
+					stock_qty: item.stock_qty,
+					uom: item.uom,
+					stock_uom: item.stock_uom,
+					parenttype: "Quotation",
+					parent: doc.name || "",
+					pricing_rules: item.pricing_rules,
+					is_free_item: item.is_free_item,
+					warehouse: item.warehouse,
+					price_list_rate: item.price_list_rate,
+					conversion_factor: item.conversion_factor || 1,
+					discount_percentage: item.discount_percentage,
+					discount_amount: item.discount_amount,
+					margin_type: item.margin_type,
+					margin_rate_or_amount: item.margin_rate_or_amount,
+				},
+			})).filter(({ payload }) => payload.item_code);
+			const pricingRules = await call("erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule", {
+				doc: { ...doc, customer: doc.quotation_to === "Customer" ? doc.party_name : undefined },
+				args: {
+					items: pricingRows.map(({ payload }) => payload),
+					customer: doc.quotation_to === "Customer" ? doc.party_name : undefined,
+					quotation_to: doc.quotation_to || "Customer",
+					customer_group: doc.customer_group,
+					territory: doc.territory,
+					currency: doc.currency,
+					conversion_rate: doc.conversion_rate || 1,
+					price_list: doc.selling_price_list,
+					price_list_currency: doc.price_list_currency,
+					plc_conversion_rate: doc.plc_conversion_rate || 1,
+					company: doc.company,
+					transaction_date: doc.transaction_date,
+					campaign: doc.campaign,
+					sales_partner: doc.sales_partner,
+					ignore_pricing_rule: doc.ignore_pricing_rule || 0,
+					doctype: "Quotation",
+					name: doc.name || "",
+					is_return: 0,
+					is_internal_customer: doc.is_internal_customer || 0,
+				},
+			});
+			if (!isCurrentRequest(parentRequestIsCurrent)) return;
+			const rowRuleIndex = pricingRows.findIndex(({ row: candidate }) => candidate === row);
+			const rowRule = pricingRules?.[rowRuleIndex];
+			if (rowRule) Object.assign(row, rowRule);
+			if (rowRule?.price_list_rate !== undefined) row.price_list_rate = Number(rowRule.price_list_rate);
+			setCalculatedRate();
+			form.querySelectorAll("[data-child-field]").forEach((input) => {
+				if (Number(input.dataset.childIndex) !== rowIndex) return;
+				const value = row[input.dataset.childField];
+				if (value === undefined) return;
+				if (input.type === "checkbox") input.checked = Boolean(value);
+				else input.value = value;
+			});
+			form.querySelectorAll("[data-editor-field]").forEach((input) => {
+				const value = doc[input.dataset.editorField];
+				if (value === undefined) return;
+				if (input.type === "checkbox") input.checked = Boolean(value);
+				else input.value = value;
+			});
+			const displayRate = new Intl.NumberFormat("en-IN", {
+				style: "currency",
+				currency: doc.currency || "INR",
+			}).format(row.rate);
+			status.textContent = `ERPNext price: ${displayRate} per ${row.uom || row.stock_uom || "unit"} (price list ${doc.selling_price_list || "not set"}).`;
+		} catch (error) {
+			if (isCurrentRequest(parentRequestIsCurrent)) {
+				const margin = Number(row.margin_rate_or_amount || 0);
+				let rate = Number(row.price_list_rate || 0);
+				if (row.margin_type === "Percentage") rate += rate * margin / 100;
+				else rate += margin;
+				if (Number(row.discount_amount) > 0) rate -= Number(row.discount_amount);
+				else if (Number(row.discount_percentage) > 0) rate *= 1 - Number(row.discount_percentage) / 100;
+				row.rate = Math.max(0, rate);
+				row.amount = row.rate * Number(row.qty || 1);
+				form.querySelectorAll("[data-child-field]").forEach((input) => {
+					if (Number(input.dataset.childIndex) !== rowIndex) return;
+					const value = row[input.dataset.childField];
+					if (value !== undefined) input.value = value;
+				});
+				status.textContent = `Pricing rule check failed. Price-list rate is shown; retry before saving. ${errorMessage(error)}`;
+			}
+		}
+	};
+
+	const refreshQuotationItems = async (form, doc, { resetPriceList = false } = {}) => {
+		if (!doc.party_name || !doc.company) {
+			const status = form.querySelector("#item-pricing-status");
+			if (status) status.textContent = "Select a Customer and Company to load ERPNext pricing.";
+			return;
+		}
+		const sequence = (quotationRefreshSequence.get(form) || 0) + 1;
+		quotationRefreshSequence.set(form, sequence);
+		const isCurrentRequest = () => quotationRefreshSequence.get(form) === sequence && form.isConnected;
+		const status = form.querySelector("#item-pricing-status");
+		if (status) status.textContent = "Refreshing ERPNext pricing…";
+		try {
+			const partyDetails = await call("erpnext.accounts.party.get_party_details", {
+				party: doc.party_name,
+				party_type: doc.quotation_to || "Customer",
+				company: doc.company,
+				posting_date: doc.transaction_date,
+				price_list: resetPriceList ? undefined : doc.selling_price_list,
+				currency: doc.currency,
+				doctype: "Quotation",
+			});
+			if (!isCurrentRequest()) return;
+			if (resetPriceList || !doc.selling_price_list) {
+				doc.selling_price_list = partyDetails.selling_price_list || doc.selling_price_list;
+				doc.price_list_currency = partyDetails.price_list_currency || doc.price_list_currency;
+				doc.currency = partyDetails.currency || doc.currency;
+			}
+			["customer_group", "territory"].forEach((field) => {
+				if (partyDetails[field] !== undefined) doc[field] = partyDetails[field];
+			});
+			form.querySelectorAll("[data-editor-field]").forEach((input) => {
+				const value = doc[input.dataset.editorField];
+				if (value === undefined) return;
+				if (input.type === "checkbox") input.checked = Boolean(value);
+				else input.value = value;
+			});
+			await Promise.all((doc.items || []).map((item, index) =>
+				item.item_code ? loadQuotationItemDetails(form, doc, index, partyDetails, isCurrentRequest) : null));
+		} catch (error) {
+			if (isCurrentRequest() && status) status.textContent = `Pricing unavailable. ${errorMessage(error)}`;
+		}
+	};
+
+	const renderDocumentEditor = async (doctype, name = "", suppliedDoc = null) => {
+		const sequence = beginView({ type: "editor", doctype, name });
+		const isNew = !name;
+		if (!await hasPermission(doctype, isNew ? "create" : "write", name)) {
+			if (isCurrentView(sequence)) content.innerHTML = emptyState("Read-only access", `Your current ERPNext permissions do not allow ${isNew ? "creating" : "editing"} ${doctype} records.`);
+			return;
+		}
+		if (!isCurrentView(sequence)) return;
+		try {
+			const { meta, docs } = await loadMetaBundle(doctype);
+			if (!isCurrentView(sequence)) return;
+			const doc = suppliedDoc || (isNew
+				? { doctype }
+				: await call("frappe.client.get", { doctype, name }));
+			if (!isCurrentView(sequence)) return;
+			if (isNew) {
+				doc.owner ||= userName;
+				for (const field of meta.fields || []) {
+					if (doc[field.fieldname] !== undefined || !field.default) continue;
+					if (field.default === "__user") doc[field.fieldname] = userName;
+					else if (field.default === "Today" || field.default === "__today") doc[field.fieldname] = getToday();
+					else if (field.default === "Now" || field.default === "__now") doc[field.fieldname] = frappe.datetime?.now_datetime?.() || new Date().toISOString().slice(0, 16).replace("T", " ");
+					else doc[field.fieldname] = field.default;
+				}
+				if (doctype === "Quotation") {
+					doc.quotation_to ||= "Customer";
+					doc.transaction_date ||= getToday();
+					doc.valid_till ||= getFutureDate(30);
+				}
+				const itemsField = (meta.fields || []).find((field) => field.fieldtype === "Table" && field.fieldname === "items");
+				if (itemsField && !doc.items?.length) doc.items = [{ doctype: itemsField.options }];
+			}
+			const canWrite = await hasPermission(doctype, isNew ? "create" : "write", name);
+			if (!isCurrentView(sequence)) return;
+			const title = isNew ? `New ${doctype}` : `${doctype}: ${name}`;
+			const docstatus = Number(doc.docstatus || 0);
+			const formActions = `
+				<div class="form-feedback" id="document-form-feedback" role="status" aria-live="polite"></div>
+				<div class="form-actions">
+					<button class="button button-light" type="button" data-return-workspace="${escapeHtml(currentWorkspace)}">Cancel</button>
+					<a class="button button-outline" href="${escapeHtml(deskHref(doctype, name))}" target="_blank" rel="noopener">Open in Desk</a>
+					${canWrite ? `<button class="button button-primary" type="submit">${isNew ? "Create" : "Save"} ${escapeHtml(doctype)}${doctype === "Quotation" && docstatus === 0 ? " draft" : ""}</button>` : `<span class="readonly-note">Read-only</span>`}
+				</div>`;
+			content.innerHTML = section(
+				title,
+				isNew ? "ERPNext will apply its existing validations and defaults when this record is saved." : "Fields and actions are governed by the document’s current ERPNext permissions.",
+				`<form id="portal-document-form" class="portal-form" data-doctype="${escapeHtml(doctype)}" data-name="${escapeHtml(name)}">
+					<div class="portal-form-grid">${renderEditorBody(doc, meta, docs, canWrite)}</div>${formActions}
+				</form>`,
+			);
+			const form = content.querySelector("#portal-document-form");
+			setupLinkInputs(form);
+			if (doctype === "Quotation") {
+				form.insertAdjacentHTML("beforeend", `<p id="item-pricing-status" class="form-feedback" role="status" aria-live="polite">ERPNext pricing is loaded after you select each Customer, Company, and Item.</p>`);
+			}
+			form.addEventListener("input", (event) => {
+				if (event.target.matches("[data-editor-field], [data-child-field]")) syncEditorValue(event.target, doc);
+			});
+			form.addEventListener("change", (event) => {
+				if (event.target.matches("[data-editor-field], [data-child-field]")) syncEditorValue(event.target, doc);
+				if (doctype !== "Quotation") return;
+				if (["item_code", "qty", "uom", "conversion_factor"].includes(event.target.dataset.childField)
+					|| ["party_name", "company", "transaction_date", "selling_price_list", "price_list_currency", "currency"].includes(event.target.dataset.editorField)) {
+					refreshQuotationItems(form, doc, {
+						resetPriceList: event.target.dataset.editorField === "party_name",
+					});
+				}
+			});
+			form.addEventListener("click", async (event) => {
+				const addButton = event.target.closest("[data-add-child]");
+				const removeButton = event.target.closest("[data-remove-child]");
+				if (!addButton && !removeButton) return;
+				form.querySelectorAll("[data-editor-field], [data-child-field]").forEach((input) => syncEditorValue(input, doc));
+				if (addButton) {
+					const field = meta.fields.find((candidate) => candidate.fieldname === addButton.dataset.addChild);
+					doc[field.fieldname] ||= [];
+					doc[field.fieldname].push({ doctype: field.options });
+				} else {
+					const fieldset = removeButton.closest(".portal-child-row");
+					const table = fieldset?.closest(".portal-child-table");
+					const fieldname = table?.dataset.childTable;
+					const index = Number(removeButton.dataset.childIndex);
+					if (fieldname && doc[fieldname]) doc[fieldname].splice(index, 1);
+				}
+				await renderDocumentEditor(doctype, name, doc);
+			});
+			form.addEventListener("submit", async (event) => {
+				event.preventDefault();
+				if (!form.reportValidity()) return;
+				form.querySelectorAll("[data-editor-field], [data-child-field]").forEach((input) => syncEditorValue(input, doc));
+				const feedback = form.querySelector("#document-form-feedback");
+				const submit = form.querySelector('[type="submit"]');
+				submit.disabled = true;
+				feedback.textContent = "Saving with ERPNext validation…";
+				try {
+					if (!await hasPermission(doctype, isNew ? "create" : "write", name)) {
+						throw new Error(`Your current ERPNext permissions no longer allow ${isNew ? "creating" : "editing"} this record.`);
+					}
+					const saved = await call(isNew ? "frappe.client.insert" : "frappe.client.save", { doc });
+					await loadWorkspace(currentWorkspace);
+					if (doctype === "Event" && doc.reference_doctype && doc.reference_docname) {
+						await renderRecordView(doc.reference_doctype, doc.reference_docname);
+					} else {
+						await renderRecordView(doctype, saved.name);
+					}
+					showAlert(`${doctype} ${saved.name} saved successfully.`);
+				} catch (error) {
+					feedback.textContent = errorMessage(error);
+					submit.disabled = false;
+				}
+			});
+		} catch (error) {
+			if (isCurrentView(sequence)) content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Form unavailable", errorMessage(error));
+		}
+	};
+
+	const mappingActions = {
+		Lead: [
+			["Create Customer", "Customer", "erpnext.crm.doctype.lead.lead.make_customer"],
+			["Create Opportunity", "Opportunity", "erpnext.crm.doctype.lead.lead.make_opportunity"],
+			["Prepare Quotation", "Quotation", "erpnext.crm.doctype.lead.lead.make_quotation"],
+		],
+		Opportunity: [
+			["Prepare Quotation", "Quotation", "erpnext.crm.doctype.opportunity.opportunity.make_quotation"],
+			["Create Customer", "Customer", "erpnext.crm.doctype.opportunity.opportunity.make_customer"],
+		],
+		Quotation: [
+			["Create Sales Order", "Sales Order", "erpnext.selling.doctype.quotation.quotation.make_sales_order"],
+			["Create Sales Invoice", "Sales Invoice", "erpnext.selling.doctype.quotation.quotation.make_sales_invoice"],
+		],
+		"Sales Order": [
+			["Create Delivery Note", "Delivery Note", "erpnext.selling.doctype.sales_order.sales_order.make_delivery_note"],
+			["Create Sales Invoice", "Sales Invoice", "erpnext.selling.doctype.sales_order.sales_order.make_sales_invoice"],
+			["Create Payment Entry", "Payment Entry", "erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry"],
+		],
+		"Sales Invoice": [
+			["Create Delivery Note", "Delivery Note", "erpnext.accounts.doctype.sales_invoice.sales_invoice.make_delivery_note"],
+			["Create Payment Entry", "Payment Entry", "erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry"],
+		],
+		"Delivery Note": [
+			["Create Sales Invoice", "Sales Invoice", "erpnext.stock.doctype.delivery_note.delivery_note.make_sales_invoice"],
+		],
+		"Material Request": [
+			["Create Request for Quotation", "Request for Quotation", "erpnext.stock.doctype.material_request.material_request.make_request_for_quotation"],
+			["Create Purchase Order", "Purchase Order", "erpnext.stock.doctype.material_request.material_request.make_purchase_order"],
+		],
+		"Request for Quotation": [
+			["Create Supplier Quotation", "Supplier Quotation", "erpnext.buying.doctype.request_for_quotation.request_for_quotation.make_supplier_quotation_from_rfq"],
+		],
+		"Supplier Quotation": [
+			["Create Purchase Order", "Purchase Order", "erpnext.buying.doctype.supplier_quotation.supplier_quotation.make_purchase_order"],
+			["Create Purchase Invoice", "Purchase Invoice", "erpnext.buying.doctype.supplier_quotation.supplier_quotation.make_purchase_invoice"],
+		],
+		"Purchase Order": [
+			["Create Purchase Receipt", "Purchase Receipt", "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_receipt"],
+			["Create Purchase Invoice", "Purchase Invoice", "erpnext.buying.doctype.purchase_order.purchase_order.make_purchase_invoice"],
+			["Create Payment Entry", "Payment Entry", "erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry"],
+		],
+		"Purchase Receipt": [
+			["Create Purchase Invoice", "Purchase Invoice", "erpnext.stock.doctype.purchase_receipt.purchase_receipt.make_purchase_invoice"],
+		],
+		"Purchase Invoice": [
+			["Create Payment Entry", "Payment Entry", "erpnext.accounts.doctype.payment_entry.payment_entry.get_payment_entry"],
+		],
+	};
+
+	const hasRemainingRows = (doc, quantityField) => {
+		const rows = Array.isArray(doc.items) ? doc.items : [];
+		if (!rows.length) return false;
+		return rows.some((row) => {
+			const qty = Math.abs(Number(row.qty || 0));
+			if (qty === 0 && doc.has_unit_price_items) return true;
+			return qty > Math.abs(Number(row[quantityField] || 0));
+		});
+	};
+
+	const hasRemainingAmount = (doc) => (doc.items || [])
+		.some((row) => Number(row.amount || 0) > Number(row.billed_amt || 0));
+
+	const mappingIsEligible = (doctype, target, doc) => {
+		const status = String(doc.status || doc.workflow_state || "").toLowerCase();
+		if (Number(doc.docstatus) === 2 || ["cancelled", "stopped", "lost", "closed"].includes(status)) return false;
+		const needsSubmission = ["Quotation", "Sales Order", "Sales Invoice", "Delivery Note", "Material Request", "Request for Quotation", "Supplier Quotation", "Purchase Order", "Purchase Receipt", "Purchase Invoice"].includes(doctype);
+		if (needsSubmission && Number(doc.docstatus) !== 1) return false;
+		if (doctype === "Sales Order" && target === "Delivery Note") {
+			return Number(doc.per_delivered) < 100 || hasRemainingRows(doc, "delivered_qty");
+		}
+		if (doctype === "Sales Order" && target === "Sales Invoice") {
+			return Number(doc.per_billed) < 100 || hasRemainingAmount(doc);
+		}
+		if (doctype === "Sales Order" && target === "Payment Entry") return Number(doc.per_billed) < 100;
+		if (doctype === "Sales Invoice" && target === "Payment Entry") return Number(doc.outstanding_amount) > 0;
+		if (doctype === "Sales Invoice" && target === "Delivery Note") {
+			return Number(doc.per_delivered) < 100 || hasRemainingRows(doc, "delivered_qty");
+		}
+		if (doctype === "Delivery Note" && target === "Sales Invoice") {
+			return Number(doc.per_billed) < 100 || hasRemainingAmount(doc);
+		}
+		if (doctype === "Purchase Order" && target === "Purchase Receipt") {
+			return Number(doc.per_received) < 100 || hasRemainingRows(doc, "received_qty");
+		}
+		if (doctype === "Purchase Order" && target === "Purchase Invoice") {
+			return Number(doc.per_billed) < 100 || hasRemainingAmount(doc);
+		}
+		if (doctype === "Purchase Order" && target === "Payment Entry") return Number(doc.per_billed) < 100;
+		if (doctype === "Purchase Receipt" && target === "Purchase Invoice") {
+			return Number(doc.per_billed) < 100 || hasRemainingAmount(doc);
+		}
+		if (doctype === "Purchase Invoice" && target === "Payment Entry") return Number(doc.outstanding_amount) > 0;
+		if (doctype === "Quotation" && target === "Sales Order") {
+			return status !== "ordered" && hasRemainingRows(doc, "ordered_qty");
+		}
+		if (doctype === "Material Request" && target === "Purchase Order") {
+			return doc.material_request_type === "Purchase"
+				&& (doc.items || []).some((row) => Number(row.ordered_qty || row.received_qty || 0) < Number(row.stock_qty || row.qty || 0));
+		}
+		if (doctype === "Material Request" && target === "Request for Quotation") {
+			return doc.material_request_type === "Purchase" && (doc.items || []).length > 0;
+		}
+		if (doctype === "Supplier Quotation" && target === "Purchase Order") {
+			return status !== "ordered" && (doc.items || []).length > 0;
+		}
+		return true;
+	};
+
+	const renderRecordView = async (doctype, name) => {
+		const sequence = beginView({ type: "record", doctype, name, refresh: () => renderRecordView(doctype, name) });
+		content.innerHTML = `<div class="empty-state"><strong>Loading record</strong>Checking read permissions and current document state…</div>`;
+		try {
+			if (!await hasPermission(doctype, "read", name)) {
+				if (isCurrentView(sequence)) content.innerHTML = emptyState("Access restricted", "Frappe does not grant read access to this record.");
+				return;
+			}
+			if (!isCurrentView(sequence)) return;
+			const [doc, { meta, docs }] = await Promise.all([
+				call("frappe.client.get", { doctype, name }),
+				loadMetaBundle(doctype),
+			]);
+			if (!isCurrentView(sequence)) return;
+			const canWrite = await hasPermission(doctype, "write", name);
+			if (!isCurrentView(sequence)) return;
+			let transitions = [];
+			let workflowMessage = "";
+			let workflowConfigured = false;
+			const workflowManaged = ["Quotation", "Purchase Order"].includes(doctype);
+			if (workflowManaged) {
+				try {
+					transitions = await call("frappe.model.workflow.get_transitions", { doc: { doctype, name } }) || [];
+					workflowConfigured = true;
+				} catch (error) {
+					workflowMessage = permissionError(error) ? "Workflow actions are not permitted for this user." : errorMessage(error);
+				}
+			}
+			if (!isCurrentView(sequence)) return;
+			const mappingButtons = [];
+			const hasSupplierChoices = Array.isArray(doc.suppliers) && doc.suppliers.length > 0;
+			const supplierSelect = doctype === "Request for Quotation" && hasSupplierChoices
+				? `<label class="mapping-supplier-field">Supplier<select data-map-supplier required>
+					<option value="">Choose supplier</option>${doc.suppliers.map((row) =>
+						`<option value="${escapeHtml(row.supplier)}">${escapeHtml(row.supplier_name || row.supplier)}</option>`).join("")}
+				</select></label>`
+				: "";
+			for (const [label, target, method] of mappingActions[doctype] || []) {
+				if (!mappingIsEligible(doctype, target, doc)) continue;
+				if (doctype === "Request for Quotation" && target === "Supplier Quotation" && !hasSupplierChoices) continue;
+				if (await hasPermission(target, "create")) {
+					if (!isCurrentView(sequence)) return;
+					mappingButtons.push(`<button class="button button-light" type="button" data-map-method="${escapeHtml(method)}"
+						data-map-source-doctype="${escapeHtml(doctype)}" data-map-source-name="${escapeHtml(name)}"
+						data-map-target="${escapeHtml(target)}"
+						${doctype === "Request for Quotation" && target === "Supplier Quotation" ? 'data-map-requires-supplier="1"' : ""}>${escapeHtml(label)}</button>`);
+				}
+			}
+			const eventPermission = await hasPermission("Event", "create");
+			if (!isCurrentView(sequence)) return;
+			const canSubmit = Boolean(meta.is_submittable)
+				&& Number(doc.docstatus) === 0
+				&& !(workflowManaged && (workflowConfigured || workflowMessage))
+				&& await hasPermission(doctype, "submit", name);
+			if (!isCurrentView(sequence)) return;
+			const reviewField = doctype === "Supplier Quotation"
+				? meta.fields?.find((field) => field.fieldname === "custom_review_completed")
+				: null;
+			const canUpdateReview = Number(doc.docstatus) === 1
+				&& Boolean(reviewField?.allow_on_submit)
+				&& canWrite
+				&& fieldPermission(meta, reviewField, "write", doc);
+			const reviewFormHtml = canUpdateReview
+				? `<form class="portal-form supplier-review-form" data-supplier-review-form>
+					<label class="portal-field supplier-review-checkbox">
+						<span>Review Completed</span>
+						<input type="checkbox" name="custom_review_completed" ${doc.custom_review_completed ? "checked" : ""}>
+					</label>
+					<div class="form-feedback" data-supplier-review-feedback role="status" aria-live="polite"></div>
+					<div class="form-actions"><button class="button button-primary" type="submit">Save review status</button></div>
+				</form>`
+				: "";
+			const actionButtons = [
+				canSubmit ? `<button class="button button-primary" type="button" data-submit-doctype="${escapeHtml(doctype)}" data-submit-name="${escapeHtml(name)}">Submit</button>` : "",
+				canWrite ? `<button class="button button-primary" type="button" data-edit-doctype="${escapeHtml(doctype)}" data-edit-name="${escapeHtml(name)}">Edit</button>` : "",
+				`<button class="button button-light" type="button" data-add-comment-doctype="${escapeHtml(doctype)}" data-add-comment-name="${escapeHtml(name)}">${doctype === "Opportunity" ? "Add CRM Note" : "Add timeline comment"}</button>`,
+				eventPermission ? `<button class="button button-light" type="button" data-add-event-doctype="${escapeHtml(doctype)}" data-add-event-name="${escapeHtml(name)}">Schedule meeting</button>` : "",
+				supplierSelect,
+				...mappingButtons,
+				`<a class="button button-outline" href="${escapeHtml(deskHref(doctype, name))}" target="_blank" rel="noopener">Open in Desk</a>`,
+			].filter(Boolean).join("");
+			const workflowHtml = transitions.length
+				? `<section class="portal-section"><h3>Available workflow actions</h3><div class="portal-action-toolbar">${transitions.map((transition) =>
+					`<button class="button button-light" type="button" data-workflow-action="${escapeHtml(transition.action)}"
+						data-workflow-doctype="${escapeHtml(doctype)}" data-workflow-name="${escapeHtml(name)}">${escapeHtml(transition.action)}</button>`).join("")}</div></section>`
+				: workflowMessage
+					? `<p class="form-feedback" role="status">${escapeHtml(workflowMessage)}</p>`
+					: "";
+			content.innerHTML = section(
+				`${doctype}: ${name}`,
+				`Current status: ${doc.workflow_state || doc.status || (doc.docstatus === 1 ? "Submitted" : "Draft")}. Server permissions govern every action.`,
+				`<div class="portal-action-toolbar">${actionButtons}</div>
+					${workflowHtml}
+					${reviewFormHtml}
+					<div class="portal-form-grid record-fields">${renderEditorBody(doc, meta, docs, false)}</div>`,
+			);
+			const reviewForm = content.querySelector("[data-supplier-review-form]");
+			reviewForm?.addEventListener("submit", async (event) => {
+				event.preventDefault();
+				const form = event.currentTarget;
+				const submit = form.querySelector('[type="submit"]');
+				const feedback = form.querySelector("[data-supplier-review-feedback]");
+				submit.disabled = true;
+				feedback.textContent = "Saving…";
+				try {
+					if (!await hasPermission(doctype, "write", name)
+						|| Number(doc.docstatus) !== 1
+						|| !reviewField.allow_on_submit
+						|| !fieldPermission(meta, reviewField, "write", doc)) {
+						throw permissionDenied();
+					}
+					await call("frappe.client.set_value", {
+						doctype,
+						name,
+						fieldname: JSON.stringify({ custom_review_completed: form.elements.custom_review_completed.checked ? 1 : 0 }),
+					});
+					await renderRecordView(doctype, name);
+					showAlert("Supplier Quotation review status saved.");
+				} catch (error) {
+					feedback.textContent = errorMessage(error);
+					submit.disabled = false;
+				}
+			});
+			lastDataRefresh = Date.now();
+		} catch (error) {
+			if (isCurrentView(sequence)) content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Record unavailable", errorMessage(error));
+		}
+	};
+
+	const renderDocTypeView = async (doctype) => {
+		const sequence = beginView({ type: "doctype", doctype, refresh: () => renderDocTypeView(doctype) });
+		try {
+			if (!await hasPermission("DocType", "read", doctype)) {
+				if (isCurrentView(sequence)) content.innerHTML = emptyState("Access restricted", "Frappe does not grant access to this DocType configuration.");
+				return;
+			}
+			if (!isCurrentView(sequence)) return;
+			const { meta } = await loadMetaBundle(doctype);
+			if (!isCurrentView(sequence)) return;
+			const fields = (meta.fields || []).filter((field) => !field.hidden).map((field) => `
+				<tr><td>${escapeHtml(field.label || field.fieldname)}</td><td>${escapeHtml(field.fieldtype)}</td><td>${escapeHtml(field.fieldname)}</td></tr>`).join("");
+			content.innerHTML = section(
+				`${doctype} · configuration`,
+				"Read-only DocType metadata returned by the existing Frappe interface.",
+				`<div class="data-table-wrap"><table class="data-table"><thead><tr><th>Field</th><th>Type</th><th>Fieldname</th></tr></thead><tbody>${fields}</tbody></table></div>
+					<button class="button button-light" type="button" data-return-workspace="admin">Back to Administration</button>`,
+			);
+			lastDataRefresh = Date.now();
+		} catch (error) {
+			if (isCurrentView(sequence)) content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Settings unavailable", errorMessage(error));
+		}
+	};
+
+	const renderReportView = async (reportName) => {
+		const viewToken = beginView({ type: "report", reportName });
+		content.innerHTML = `<div class="empty-state"><strong>Loading report</strong>Checking report access and saved filters…</div>`;
+		try {
+			await call("frappe.desk.query_report.get_script", { report_name: reportName });
+			if (!isCurrentView(viewToken)) return;
+			const reportDoc = await call("frappe.client.get", { doctype: "Report", name: reportName });
+			if (!isCurrentView(viewToken)) return;
+			const filters = analyticsReportFilters[reportName] || reportDoc.filters || [];
+			const filterHtml = filters.map((filter) => {
+				const name = escapeHtml(filter.fieldname);
+				const label = escapeHtml(filter.label || formatLabel(filter.fieldname));
+				const value = filter.default ?? "";
+				if (filter.fieldtype === "Select") {
+					const options = Array.isArray(filter.options) ? filter.options : String(filter.options || "").split("\n").filter(Boolean);
+					return `<label class="portal-field"><span>${label}</span><select name="${name}" ${filter.reqd ? "required" : ""}>
+						<option value="">Choose…</option>${options.map((option) => `<option value="${escapeHtml(option)}" ${value === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select></label>`;
+				}
+				const inputType = filter.fieldtype === "Date" ? "date" : filter.fieldtype === "Check" ? "checkbox" : "text";
+				return `<label class="portal-field"><span>${label}</span><input name="${name}" type="${inputType}" value="${escapeHtml(value)}"
+					${inputType === "checkbox" && value ? "checked" : ""} ${filter.reqd ? "required" : ""}></label>`;
+			}).join("");
+			const viewDescription = analyticsReportFilters[reportName]
+				? "Edit filters for this view. Changes are temporary and do not alter the shared report definition."
+				: "Run this saved report through Frappe’s permission-aware report API.";
+			content.innerHTML = section(
+				reportName,
+				viewDescription,
+				`<form id="portal-report-form" class="portal-form"><div class="portal-form-grid">${filterHtml}</div>
+					<div class="form-actions"><button class="button button-primary" type="submit">Apply filters</button>
+					<button class="button button-light" type="button" data-reset-report-filters>Reset filters</button>
+					<button class="button button-light" type="button" data-return-workspace="${escapeHtml(currentWorkspace)}">Back</button></div>
+					<div id="portal-report-results" aria-live="polite"></div></form>`,
+			);
+			const form = content.querySelector("#portal-report-form");
+			const target = form.querySelector("#portal-report-results");
+			let requestSequence = 0;
+			let filterChangeTimer = 0;
+			const collectFilters = () => {
+				const values = {};
+				filters.forEach((filter) => {
+					const input = form.elements[filter.fieldname];
+					if (!input) return;
+					values[filter.fieldname] = input.type === "checkbox" ? (input.checked ? 1 : 0) : input.value;
+				});
+				return values;
+			};
+			const runReport = async () => {
+				if (!form.reportValidity()) return;
+				const request = ++requestSequence;
+				const values = collectFilters();
+				const submit = form.querySelector('[type="submit"]');
+				submit.disabled = true;
+				target.innerHTML = `<p class="loading-state">Running report…</p>`;
+				try {
+					const report = await call("frappe.desk.query_report.run", { report_name: reportName, filters: values });
+					if (request === requestSequence && form.isConnected && isCurrentView(viewToken)) {
+						target.innerHTML = buildReportTable(report);
+						lastDataRefresh = Date.now();
+					}
+				} catch (error) {
+					if (request === requestSequence && form.isConnected && isCurrentView(viewToken)) {
+						target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Report failed", errorMessage(error));
+						if (!permissionError(error)) {
+							showAlert(`Report failed. ${errorMessage(error)}`, {
+								label: "Retry",
+								onClick: () => runReport(),
+							});
+						}
+					}
+				} finally {
+					if (request === requestSequence && form.isConnected && isCurrentView(viewToken)) submit.disabled = false;
+				}
+			};
+			form.addEventListener("submit", async (event) => {
+				event.preventDefault();
+				await runReport();
+			});
+			form.addEventListener("change", (event) => {
+				if (!event.target.matches("input, select")) return;
+				clearTimeout(filterChangeTimer);
+				filterChangeTimer = window.setTimeout(runReport, 180);
+			});
+			form.querySelector("[data-reset-report-filters]").addEventListener("click", () => {
+				filters.forEach((filter) => {
+					const input = form.elements[filter.fieldname];
+					if (!input) return;
+					if (input.type === "checkbox") input.checked = Boolean(filter.default);
+					else input.value = filter.default ?? "";
+				});
+				runReport();
+			});
+			currentView = { type: "report", reportName, refresh: runReport, sequence: viewToken };
+			await runReport();
+		} catch (error) {
+			if (isCurrentView(viewToken)) {
+				content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Report unavailable", errorMessage(error));
+				if (!permissionError(error)) {
+					showAlert(`Report unavailable. ${errorMessage(error)}`, {
+						label: "Retry",
+						onClick: () => renderReportView(reportName),
+					});
+				}
+			}
+		}
+	};
+
+	const renderDiscussionForm = (doctype, name) => {
+		beginView({ type: "discussion", doctype, name });
+		const isOpportunity = doctype === "Opportunity";
+		content.innerHTML = section(isOpportunity ? "Add CRM Note" : "Add timeline comment", `Record a ${isOpportunity ? "CRM Note" : "timeline comment"} against ${doctype}: ${name}.`, `
+			<form id="portal-comment-form" class="portal-form">
+				<label class="portal-field"><span>${isOpportunity ? "CRM Note" : "Comment"}</span><textarea name="content" required maxlength="10000"></textarea></label>
+				<div id="comment-feedback" class="form-feedback" role="status" aria-live="polite"></div>
+				<div class="form-actions"><button class="button button-primary" type="submit">Save ${isOpportunity ? "CRM Note" : "comment"}</button>
+					<button class="button button-light" type="button" data-record-doctype="${escapeHtml(doctype)}" data-record-name="${escapeHtml(name)}">Cancel</button></div>
+			</form>`);
+		content.querySelector("#portal-comment-form").addEventListener("submit", async (event) => {
+			event.preventDefault();
+			const form = event.currentTarget;
+			const submit = form.querySelector('[type="submit"]');
+			const feedback = form.querySelector("#comment-feedback");
+			submit.disabled = true;
+			feedback.textContent = `Saving ${isOpportunity ? "CRM Note" : "timeline comment"}…`;
+			try {
+				if (isOpportunity) {
+					const opportunity = await call("frappe.client.get", { doctype, name });
+					await call("run_doc_method", {
+						docs: opportunity,
+						method: "add_note",
+						args: { note: form.elements.content.value },
+					});
+				} else {
+					await call("frappe.desk.form.utils.add_comment", {
+						reference_doctype: doctype,
+						reference_name: name,
+						content: form.elements.content.value,
+						comment_email: frappe.boot?.user?.email || "",
+						comment_by: user.full_name || userName,
+					});
+				}
+				await loadWorkspace(currentWorkspace);
+				await renderRecordView(doctype, name);
+				showAlert(`${isOpportunity ? "CRM Note" : "Timeline comment"} saved.`);
+			} catch (error) {
+				feedback.textContent = errorMessage(error);
+				submit.disabled = false;
+			}
+		});
+	};
+
+	const mapRecord = async (button) => {
+		const { mapMethod: method, mapSourceDoctype: sourceDoctype, mapSourceName: sourceName, mapTarget: target } = button.dataset;
+		const supplier = button.dataset.mapRequiresSupplier === "1"
+			? content.querySelector("[data-map-supplier]")?.value
+			: "";
+		if (button.dataset.mapRequiresSupplier === "1" && !supplier) {
+			content.querySelector("[data-map-supplier]")?.reportValidity();
+			return;
+		}
+		button.disabled = true;
+		try {
+			if (!await hasPermission(target, "create")) throw new Error(`Your current permissions do not allow creating ${target}.`);
+			const args = target === "Payment Entry"
+				? { dt: sourceDoctype, dn: sourceName }
+				: { source_name: sourceName };
+			if (supplier) args.for_supplier = supplier;
+			const mapped = await call(method, args);
+			const doc = mapped?.doc || mapped;
+			if (!doc || typeof doc !== "object") throw new Error(`ERPNext did not return a ${target} draft.`);
+			doc.doctype ||= target;
+			const requiresItems = [
+				"Quotation|Sales Order",
+				"Quotation|Sales Invoice",
+				"Sales Order|Delivery Note",
+				"Sales Order|Sales Invoice",
+				"Delivery Note|Sales Invoice",
+				"Purchase Receipt|Purchase Invoice",
+				"Material Request|Request for Quotation",
+				"Material Request|Purchase Order",
+				"Request for Quotation|Supplier Quotation",
+				"Supplier Quotation|Purchase Order",
+				"Purchase Order|Purchase Receipt",
+			].includes(`${sourceDoctype}|${target}`);
+			if (requiresItems && Array.isArray(doc.items) && !doc.items.length) {
+				throw new Error("ERPNext found no remaining eligible items to map from this document.");
+			}
+			await renderDocumentEditor(target, "", doc);
+		} catch (error) {
+			button.disabled = false;
+			showAlert(errorMessage(error));
+		}
+	};
+
+	const renderMeetingForm = async (doctype, name) => {
+		const start = new Date();
+		const end = new Date(start.getTime() + 60 * 60 * 1000);
+		const toLocalInput = (date) => {
+			const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+			return local.toISOString().slice(0, 16);
+		};
+		await renderDocumentEditor("Event", "", {
+			doctype: "Event",
+			event_type: "Private",
+			starts_on: toLocalInput(start),
+			ends_on: toLocalInput(end),
+			reference_doctype: doctype,
+			reference_docname: name,
+		});
+	};
+
+	const renderRecordsSection = async (doctype, options = {}) => {
+		const standalone = Boolean(options?.standalone);
+		const viewSequence = Number.isInteger(options?.sequence) ? options.sequence : null;
+		const isActiveView = () => viewSequence === null || isCurrentView(viewSequence);
+		const fields = recordDefinitions[doctype] || ["name", "modified"];
+		const sectionId = `records-${slugify(doctype)}`;
+		const body = `<div id="${sectionId}" class="loading-state">Loading permitted records…</div>`;
+		const actions = `${deskAction(doctype)}${standalone
+			? `<button class="button button-light" type="button" data-return-workspace="${escapeHtml(currentWorkspace)}">Back</button>`
+			: ""}`;
+		if (standalone) {
+			content.innerHTML = section(doctype, "Search, filter, sort, and page through records permitted by ERPNext.", body, actions);
+		} else {
+			content.insertAdjacentHTML("beforeend", section(
+				doctype,
+				"Search, filter, sort, and page through records permitted by ERPNext.",
+				body,
+				actions,
+			));
+		}
+		const target = content.querySelector(`#${sectionId}`);
+		const isActive = () => isActiveView() && target?.isConnected;
+		try {
+			if (!await hasPermission(doctype, "read")) {
+				if (isActive()) target.innerHTML = emptyState("Access restricted", errorMessage(permissionDenied()));
+				return;
+			}
+			if (!isActive()) return;
+			const listFields = await permittedListFields(doctype, fields);
+			const { meta } = await loadMetaBundle(doctype);
+			if (!isActive()) return;
+			const fieldOptions = listFields.map((fieldname) => {
+				const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
+				return `<option value="${escapeHtml(fieldname)}">${escapeHtml(field?.label || formatLabel(fieldname))}</option>`;
+			}).join("");
+			const searchableFields = listFields.filter((fieldname) => {
+				if (fieldname === "name") return true;
+				const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
+				return ["Data", "Link", "Dynamic Link", "Select", "Text", "Small Text", "Long Text"].includes(field?.fieldtype);
+			});
+			const pageSize = 12;
+			target.innerHTML = `<form class="record-list-controls" aria-label="Filter ${escapeHtml(doctype)} records">
+					<label>Search<input type="search" data-list-search placeholder="Search permitted fields"></label>
+					<label>Filter field<select data-list-filter-field><option value="">No filter</option>${fieldOptions}</select></label>
+					<label>Match<select data-list-filter-operator>
+						<option value="=">is</option><option value="!=">is not</option><option value="like">contains</option>
+						<option value=">">greater than</option><option value="<">less than</option>
+					</select></label>
+					<label>Value<input type="text" data-list-filter-value></label>
+					<label>Sort by<select data-list-sort-field>${fieldOptions}</select></label>
+					<label>Direction<select data-list-sort-direction><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></label>
+					<div class="record-list-actions">
+						<button class="button button-primary" type="submit">Apply</button>
+						<button class="button button-light" type="button" data-list-reset>Reset</button>
+					</div>
+				</form>
+				<div class="record-list-results" aria-live="polite"></div>
+				<div class="record-list-pagination" aria-live="polite"></div>`;
+			const form = target.querySelector(".record-list-controls");
+			const results = target.querySelector(".record-list-results");
+			const pagination = target.querySelector(".record-list-pagination");
+			const sortFieldSelect = form.querySelector("[data-list-sort-field]");
+			sortFieldSelect.value = listFields.includes("modified") ? "modified" : listFields[0];
+			let page = 0;
+			let requestSequence = 0;
+			const loadPage = async (requestedPage = 0) => {
+				page = requestedPage;
+				const sequence = ++requestSequence;
+				results.innerHTML = `<div class="loading-state">Loading permitted records…</div>`;
+				const query = form.querySelector("[data-list-search]").value.trim();
+				const selectedFilterField = form.querySelector("[data-list-filter-field]").value;
+				const filterField = listFields.includes(selectedFilterField) ? selectedFilterField : "";
+				const filterOperator = form.querySelector("[data-list-filter-operator]").value;
+				const filterValue = form.querySelector("[data-list-filter-value]").value;
+				const selectedSortField = sortFieldSelect.value;
+				const sortField = listFields.includes(selectedSortField) ? selectedSortField : "modified";
+				const direction = form.querySelector("[data-list-sort-direction]").value === "asc" ? "asc" : "desc";
+				const filters = filterField && filterValue !== ""
+					? [[doctype, filterField, filterOperator, filterOperator === "like" ? `%${filterValue}%` : filterValue]]
+					: [];
+				const orFilters = query
+					? searchableFields.map((fieldname) => [doctype, fieldname, "like", `%${query}%`])
+					: [];
+				try {
+					const rows = await getRecords(doctype, filters, listFields, pageSize + 1, page * pageSize, `${sortField} ${direction}`, orFilters);
+					if (sequence !== requestSequence || !isActive()) return;
+					const visibleRows = (rows || []).slice(0, pageSize);
+					if (visibleRows.length) {
+						results.innerHTML = buildTable(doctype, visibleRows, listFields.filter((field) => field !== "modified"));
+					} else {
+						const filtersActive = Boolean(query || (filterField && filterValue !== ""));
+						let canCreate = false;
+						let createPermissionError = null;
+						try {
+							canCreate = await hasPermission(doctype, "create");
+						} catch (error) {
+							if (!permissionError(error)) createPermissionError = error;
+						}
+						if (sequence !== requestSequence || !isActive()) return;
+						const emptyActions = [
+							filtersActive ? `<button class="button button-light" type="button" data-list-clear>Clear filters</button>` : "",
+							canCreate ? `<button class="button button-primary" type="button" data-list-new>New ${escapeHtml(doctype)}</button>` : "",
+						].filter(Boolean).join("");
+						results.innerHTML = `${emptyState(
+							filtersActive ? "No matching records" : "No records found",
+							filtersActive ? "Clear the current search or filters to see more records." : `There are no ${escapeHtml(doctype)} records visible to you.`,
+						)}${emptyActions ? `<div class="record-list-actions">${emptyActions}</div>` : ""}`;
+						if (createPermissionError) {
+							showAlert(`Could not check create permission. ${errorMessage(createPermissionError)}`, {
+								label: "Retry",
+								onClick: () => loadPage(page),
+							});
+						}
+					}
+					pagination.innerHTML = `<span>Page ${page + 1} · ${visibleRows.length} records</span>
+						<div class="record-list-actions">
+							<button class="button button-light" type="button" data-list-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button>
+							<button class="button button-light" type="button" data-list-page="${page + 1}" ${(rows || []).length <= pageSize ? "disabled" : ""}>Next</button>
+						</div>`;
+					lastDataRefresh = Date.now();
+				} catch (error) {
+					if (sequence !== requestSequence || !target.isConnected) return;
+					results.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Unable to load records", errorMessage(error));
+					pagination.replaceChildren();
+					if (!permissionError(error)) {
+						showAlert(`Records unavailable. ${errorMessage(error)}`, {
+							label: "Retry",
+							onClick: () => loadPage(page),
+						});
+					}
+				}
+			};
+			form.addEventListener("submit", (event) => {
+				event.preventDefault();
+				loadPage(0);
+			});
+			form.querySelector("[data-list-reset]").addEventListener("click", () => {
+				form.reset();
+				sortFieldSelect.value = listFields.includes("modified") ? "modified" : listFields[0];
+				loadPage(0);
+			});
+			results.addEventListener("click", (event) => {
+				if (event.target.closest("[data-list-clear]")) {
+					form.reset();
+					sortFieldSelect.value = listFields.includes("modified") ? "modified" : listFields[0];
+					loadPage(0);
+				} else if (event.target.closest("[data-list-new]")) {
+					renderDocumentEditor(doctype);
+				}
+			});
+			pagination.addEventListener("click", (event) => {
+				const button = event.target.closest("[data-list-page]");
+				if (button && !button.disabled) loadPage(Number(button.dataset.listPage));
+			});
+			await loadPage(0);
+		} catch (error) {
+			if (isActive()) target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Unable to load records", errorMessage(error));
+			if (isActive() && !permissionError(error)) {
+				showAlert(`Records unavailable. ${errorMessage(error)}`, {
+					label: "Retry",
+					onClick: () => standalone
+						? renderRecordsView(doctype)
+						: loadWorkspace(currentWorkspace),
+				});
+			}
+		}
+	};
+
+	const renderRecordsView = async (doctype) => {
+		const sequence = beginView({
+			type: "records",
+			doctype,
+			refresh: () => renderRecordsView(doctype),
+		});
+		await renderRecordsSection(doctype, { standalone: true, sequence });
+	};
+
+	const renderWorkflowActions = async (button) => {
+		const { workflowDoctype: doctype, workflowName: name } = button.dataset;
+		button.disabled = true;
+		button.textContent = "Checking…";
+		try {
+			const transitions = await call("frappe.model.workflow.get_transitions", { doc: { doctype, name } });
+			if (!transitions?.length) {
+				button.textContent = "No actions available";
+				return;
+			}
+			const actionGroup = document.createElement("span");
+			actionGroup.className = "workflow-choices";
+			actionGroup.setAttribute("aria-label", `Available workflow actions for ${name}`);
+			actionGroup.innerHTML = transitions.map((transition) => `
+				<button class="table-action" type="button" data-workflow-action="${escapeHtml(transition.action)}"
+					data-workflow-doctype="${escapeHtml(doctype)}" data-workflow-name="${escapeHtml(name)}">
+					${escapeHtml(transition.action)}
+				</button>`).join("");
+			button.replaceWith(actionGroup);
+		} catch (error) {
+			button.textContent = "Workflow actions";
+			button.disabled = false;
+			showAlert(errorMessage(error));
+		}
+	};
+
+	const applyWorkflowAction = async (button) => {
+		const { workflowDoctype: doctype, workflowName: name, workflowAction: action } = button.dataset;
+		const confirmed = window.confirm(`Apply “${action}” to ${name}? ERPNext will recheck the document state and your permissions.`);
+		if (!confirmed) return;
+		button.disabled = true;
+		try {
+			await call("frappe.model.workflow.apply_workflow", {
+				doc: { doctype, name },
+				action,
+			});
+			await loadWorkspace(currentWorkspace);
+			await renderRecordView(doctype, name);
+			showAlert(`${action} completed for ${name}. The view has been refreshed from ERPNext.`);
+		} catch (error) {
+			button.disabled = false;
+			showAlert(errorMessage(error));
+		}
+	};
+
+	const submitDocument = async (button) => {
+		const { submitDoctype: doctype, submitName: name } = button.dataset;
+		if (!window.confirm(`Submit ${name}? ERPNext will recheck the document state and your permissions.`)) return;
+		button.disabled = true;
+		button.textContent = "Submitting…";
+		try {
+			const [doc, { meta }] = await Promise.all([
+				call("frappe.client.get", { doctype, name }),
+				loadMetaBundle(doctype),
+			]);
+			if (!meta.is_submittable
+				|| Number(doc.docstatus) !== 0
+				|| !await hasPermission(doctype, "submit", name)) {
+				throw permissionDenied();
+			}
+			await call("frappe.client.submit", { doc });
+			await loadWorkspace(currentWorkspace);
+			await renderRecordView(doctype, name);
+			showAlert(`${doctype} ${name} submitted successfully.`);
+		} catch (error) {
+			button.disabled = false;
+			button.textContent = "Submit";
+			showAlert(errorMessage(error));
+		}
+	};
+
+	const openCardDrilldown = async (button) => {
+		const card = button.dataset.cardName
+			? cardDefinitions.find((candidate) => candidate.name === button.dataset.cardName)
+			: cardDefinitions[Number(button.dataset.cardIndex)];
+		if (!card) return;
+		const viewToken = beginView({ type: "drilldown" });
+		button.disabled = true;
+		const previous = currentWorkspace;
+		try {
+			const result = await cardValue(card);
+			if (!isCurrentView(viewToken)) return;
+			const fields = await permittedListFields(card.doctype, recordDefinitions[card.doctype]);
+			if (!isCurrentView(viewToken)) return;
+			const { meta } = await loadMetaBundle(card.doctype);
+			if (!isCurrentView(viewToken)) return;
+			const fieldOptions = fields.map((fieldname) => {
+				const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
+				return `<option value="${escapeHtml(fieldname)}">${escapeHtml(field?.label || formatLabel(fieldname))}</option>`;
+			}).join("");
+			content.innerHTML = section(
+				`${card.label} · drill-down`,
+				"Saved card filters remain applied. Add temporary filters for this view without changing the shared card.",
+				`<form id="card-view-filters" class="view-filter-form">
+					<div class="view-filter-list"></div>
+					<div class="form-actions"><button class="button button-light" type="button" data-add-view-filter>Add filter</button>
+						<button class="button button-primary" type="submit">Apply filters</button>
+						<button class="button button-light" type="button" data-reset-view-filters>Reset view filters</button></div>
+				</form>
+				<div id="card-drilldown-content" class="loading-state">Loading permitted records…</div>`,
+				`<button class="button button-light" type="button" data-return-workspace="${escapeHtml(previous)}">Back to ${escapeHtml(pageDefinitions[previous]?.title || "Overview")}</button>`,
+			);
+			const form = content.querySelector("#card-view-filters");
+			const filterList = form.querySelector(".view-filter-list");
+			const target = content.querySelector("#card-drilldown-content");
+			const makeFilterRow = () => {
+				const row = document.createElement("div");
+				row.className = "view-filter-row";
+				row.innerHTML = `<label><span>Field</span><select data-view-filter-field><option value="">Choose field</option>${fieldOptions}</select></label>
+					<label><span>Match</span><select data-view-filter-operator>
+						<option value="=">is</option><option value="!=">is not</option><option value="like">contains</option>
+						<option value=">">greater than</option><option value="<">less than</option><option value="is">is set</option>
+					</select></label>
+					<label><span>Value</span><input type="text" data-view-filter-value></label>
+					<button class="table-action" type="button" data-remove-view-filter aria-label="Remove filter">Remove</button>`;
+				filterList.appendChild(row);
+			};
+			let requestSequence = 0;
+			const run = async () => {
+				const sequence = ++requestSequence;
+				const extraFilters = [...filterList.querySelectorAll(".view-filter-row")].flatMap((row) => {
+					const field = row.querySelector("[data-view-filter-field]").value;
+					const operator = row.querySelector("[data-view-filter-operator]").value;
+					const value = row.querySelector("[data-view-filter-value]").value;
+					return field && (operator === "is" || value !== "")
+						? [[card.doctype, field, operator, operator === "is" ? "set" : value]]
+						: [];
+				});
+				target.innerHTML = `<p class="loading-state">Loading records…</p>`;
+				try {
+					const rows = await getRecords(card.doctype, [...(result.filters || []), ...extraFilters], fields, 30);
+					if (sequence === requestSequence && form.isConnected && isCurrentView(viewToken)) {
+						target.innerHTML = buildTable(card.doctype, rows || [], fields.filter((field) => field !== "modified"));
+						lastDataRefresh = Date.now();
+					}
+				} catch (error) {
+					if (sequence === requestSequence && form.isConnected && isCurrentView(viewToken)) {
+						target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Unable to open the drill-down", errorMessage(error));
+						if (!permissionError(error)) {
+							showAlert(`Drill-down unavailable. ${errorMessage(error)}`, {
+								label: "Retry",
+								onClick: () => run(),
+							});
+						}
+					}
+				}
+			};
+			form.addEventListener("submit", (event) => {
+				event.preventDefault();
+				run();
+			});
+			form.addEventListener("click", (event) => {
+				if (event.target.closest("[data-add-view-filter]")) makeFilterRow();
+				if (event.target.closest("[data-remove-view-filter]")) event.target.closest(".view-filter-row").remove();
+			});
+			form.addEventListener("change", (event) => {
+				if (event.target.matches("[data-view-filter-field], [data-view-filter-operator]")) run();
+			});
+			form.addEventListener("input", (event) => {
+				if (!event.target.matches("[data-view-filter-value]")) return;
+				clearTimeout(form.filterTimer);
+				form.filterTimer = window.setTimeout(run, 250);
+			});
+			form.querySelector("[data-reset-view-filters]").addEventListener("click", () => {
+				filterList.replaceChildren();
+				run();
+			});
+			currentView = { type: "drilldown", refresh: run, sequence: viewToken };
+			await run();
+		} catch (error) {
+			if (isCurrentView(viewToken)) content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Unable to open the drill-down", errorMessage(error));
+		} finally {
+			button.disabled = false;
+		}
+	};
+
+	const openChartDrilldown = async (button) => {
+		const { chartDoctype: doctype, chartField: field, chartValue: value } = button.dataset;
+		const viewToken = beginView({ type: "drilldown" });
+		try {
+			const baseFilters = JSON.parse(button.dataset.chartFilters || "[]");
+			const categoryFilter = value ? [doctype, field, "=", value] : [doctype, field, "is", "not set"];
+			const fields = await permittedListFields(doctype, recordDefinitions[doctype] || ["name"]);
+			if (!isCurrentView(viewToken)) return;
+			const rows = await getRecords(doctype, [...baseFilters, categoryFilter], fields, 30);
+			if (!isCurrentView(viewToken)) return;
+			content.innerHTML = section(
+				`${formatLabel(field)} · ${value || "Not specified"}`,
+				"Records match the saved chart filters and this category; Frappe applies your current read permissions.",
+				`<div id="chart-drilldown-results">${buildTable(doctype, rows || [], fields.filter((column) => column !== "modified"))}</div>`,
+				`<button class="button button-light" type="button" data-return-workspace="${escapeHtml(currentWorkspace)}">Back to ${escapeHtml(pageDefinitions[currentWorkspace]?.title || "Overview")}</button>`,
+			);
+			currentView = {
+				type: "drilldown",
+				sequence: viewToken,
+				refresh: async () => {
+					const refreshedRows = await getRecords(doctype, [...baseFilters, categoryFilter], fields, 30);
+					if (isCurrentView(viewToken)) {
+						const target = content.querySelector("#chart-drilldown-results");
+						if (target) target.innerHTML = buildTable(doctype, refreshedRows || [], fields.filter((column) => column !== "modified"));
+						lastDataRefresh = Date.now();
+					}
+				},
+			};
+			lastDataRefresh = Date.now();
+		} catch (error) {
+			if (isCurrentView(viewToken)) {
+				content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Unable to open the chart category", errorMessage(error));
+				if (!permissionError(error)) {
+					showAlert(`Chart drill-down unavailable. ${errorMessage(error)}`, {
+						label: "Retry",
+						onClick: () => loadWorkspace(currentWorkspace),
+					});
+				}
+			}
+		}
+	};
+
+	const renderFollowupReport = async () => {
+		const targetId = "followup-report-content";
+		content.insertAdjacentHTML("beforeend", section(
+			"Opportunity follow-up status",
+			"Inactivity uses CRM Notes, completed Meetings, and Communications; changing the next follow-up date alone is not a customer interaction.",
+			`<div id="${targetId}" class="loading-state">Loading report…</div>`,
+			`<a class="portal-link" href="/app/query-report/SmartBuy%20Opportunity%20Follow-up%20Status">Open report in Desk</a>`,
+		));
+		const target = content.querySelector(`#${targetId}`);
+		try {
+			const report = await call("frappe.desk.query_report.run", {
+				report_name: "SmartBuy Opportunity Follow-up Status",
+				filters: {},
+			});
+			target.innerHTML = buildReportTable(report);
+			lastDataRefresh = Date.now();
+		} catch (error) {
+			target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Report unavailable", errorMessage(error));
+			if (target.isConnected && !permissionError(error)) {
+				showAlert(`Report unavailable. ${errorMessage(error)}`, {
+					label: "Retry",
+					onClick: () => loadWorkspace(currentWorkspace),
+				});
+			}
+		}
+	};
+
+	const buildReportTable = (report) => {
+		const columns = report?.columns || [];
+		const rows = report?.result || [];
+		if (!rows.length) return emptyState("No report rows", "The report ran successfully and returned no visible records for these filters.");
+		const visibleColumns = columns.filter((column) => column.fieldname).slice(0, 8);
+		const body = rows.slice(0, 15).map((row) => `<tr>${visibleColumns.map((column) => {
+			const value = row[column.fieldname];
+			const formatted = escapeHtml(value ?? "—");
+			const recordDoctype = column.options || row.doctype;
+			if (column.fieldname === "name" && row.name && recordDoctype) {
+				return `<td><button class="table-action" type="button" data-record-doctype="${escapeHtml(recordDoctype)}" data-record-name="${escapeHtml(row.name)}">${formatted}</button></td>`;
+			}
+			return `<td class="${isNumericColumn(column.fieldname, value) ? "numeric-cell" : ""}">${isStatusField(column.fieldname) ? `<span class="status-pill ${statusClass(value)}">${formatted}</span>` : formatted}</td>`;
+		}).join("")}</tr>`).join("");
+		const numericHeadings = visibleColumns.map((column) => `<th scope="col" class="${isNumericColumn(column.fieldname, 0) ? "numeric-cell" : ""}">${escapeHtml(column.label || formatLabel(column.fieldname))}</th>`).join("");
+		return `<div class="data-table-wrap"><table class="data-table"><thead><tr>${numericHeadings}</tr></thead><tbody>${body}</tbody></table></div>`;
+	};
+
+	const dashboardCharts = [
+		{ name: "Lead Source", title: "Leads by source", doctype: "Lead", categoryField: "source" },
+		{ name: "SmartBuy Opportunities by Status", title: "Opportunities by status", doctype: "Opportunity", categoryField: "status" },
+	];
+
+	const renderSavedChartView = async (name) => {
+		const chart = dashboardCharts.find((candidate) => candidate.name === name);
+		const viewToken = beginView({ type: "chart", name });
+		if (!chart) {
+			content.innerHTML = emptyState("Chart unavailable in portal", "This saved chart has no supported in-portal drill-down configuration.");
+			return;
+		}
+		content.innerHTML = section(
+			chart.title,
+			"Saved chart and filters are read through the existing permission-aware Dashboard Chart API.",
+			`<div id="saved-chart-results" class="loading-state">Loading chart…</div>`,
+			`<a class="portal-link" href="/app/dashboard-chart/${encodeURIComponent(name)}" target="_blank" rel="noopener">Open chart in Desk</a>`,
+		);
+		const target = content.querySelector("#saved-chart-results");
+		const refresh = async () => {
+			try {
+				if (!await hasPermission("Dashboard Chart", "read", name)) throw permissionDenied();
+				const chartDoc = await call("frappe.client.get", { doctype: "Dashboard Chart", name });
+				if (!isCurrentView(viewToken)) return;
+				const result = await call("frappe.desk.doctype.dashboard_chart.dashboard_chart.get", { chart_name: name, refresh: 1 });
+				if (!isCurrentView(viewToken)) return;
+				const filters = chartDoc.filters_json ? JSON.parse(chartDoc.filters_json) : [];
+				target.innerHTML = renderChart(result, chart, filters);
+				lastDataRefresh = Date.now();
+			} catch (error) {
+				if (isCurrentView(viewToken)) {
+					target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Chart unavailable", errorMessage(error));
+					if (!permissionError(error)) {
+						showAlert(`Chart unavailable. ${errorMessage(error)}`, {
+							label: "Retry",
+							onClick: refresh,
+						});
+					}
+				}
+			}
+		};
+		currentView = { type: "chart", name, refresh, sequence: viewToken };
+		await refresh();
+	};
+
+	const renderChart = (config, chart, baseFilters = []) => {
+		const labels = config?.labels || [];
+		const values = config?.datasets?.[0]?.values || [];
+		if (!labels.length || !values.length) {
+			return emptyState("No chart data", "The saved chart ran successfully and returned no visible categories.");
+		}
+		const maxValue = Math.max(...values.map((value) => Number(value) || 0), 1);
+		const rows = labels.map((label, index) => {
+			const value = Number(values[index]) || 0;
+			const width = Math.max(0, Math.min(100, (value / maxValue) * 100));
+			return `<tr>
+				<td>${escapeHtml(label || "Not specified")}</td>
+				<td><button type="button" class="chart-drilldown" data-chart-doctype="${escapeHtml(chart.doctype)}"
+					data-chart-field="${escapeHtml(chart.categoryField)}" data-chart-value="${escapeHtml(label || "")}"
+					data-chart-filters="${escapeHtml(JSON.stringify(baseFilters))}" aria-label="Open ${escapeHtml(value)} ${escapeHtml(label || "unspecified")} records">${escapeHtml(value)}</button></td>
+				<td><span class="chart-bar-track" role="img" aria-label="${escapeHtml(value)} of ${escapeHtml(maxValue)}">
+					<span class="chart-bar" style="width:${width}%"></span>
+				</span></td>
+			</tr>`;
+		}).join("");
+		return `<div class="data-table-wrap"><table class="data-table">
+			<thead><tr><th scope="col">Category</th><th scope="col">Records</th><th scope="col">Relative volume</th></tr></thead>
+			<tbody>${rows}</tbody>
+		</table></div>`;
+	};
+
+	const renderDashboardCharts = async (sequence) => {
+		for (const chart of dashboardCharts) {
+			if (!isCurrentView(sequence)) return;
+			const sectionId = `chart-${slugify(chart.name)}`;
+			content.insertAdjacentHTML("beforeend", section(
+				chart.title,
+				"Read from the saved Dashboard Chart using the signed-in user’s chart and document permissions.",
+				`<div id="${sectionId}" class="loading-state">Loading saved chart…</div>`,
+			));
+			const target = content.querySelector(`#${sectionId}`);
+			try {
+				if (!await hasPermission("Dashboard Chart", "read", chart.name)) throw permissionDenied();
+				const chartDoc = await call("frappe.client.get", { doctype: "Dashboard Chart", name: chart.name });
+				if (!isCurrentView(sequence)) return;
+				const result = await call("frappe.desk.doctype.dashboard_chart.dashboard_chart.get", {
+					chart_name: chart.name,
+					refresh: 1,
+				});
+				if (!isCurrentView(sequence)) return;
+				const baseFilters = chartDoc.filters_json ? JSON.parse(chartDoc.filters_json) : [];
+				target.innerHTML = renderChart(result, chart, baseFilters);
+			} catch (error) {
+				if (isCurrentView(sequence)) {
+					target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Chart unavailable", errorMessage(error));
+					if (!permissionError(error)) {
+						showAlert(`Chart unavailable. ${errorMessage(error)}`, {
+							label: "Retry",
+							onClick: () => loadWorkspace(currentWorkspace),
+						});
+					}
+				}
+			}
+		}
+	};
+
+	const renderProfile = async () => {
+		const sequence = beginView({ type: "profile" });
+		content.innerHTML = section("My Profile", "Your signed-in Frappe account.", `<p class="empty-state">Loading your profile…</p>`);
+		try {
+			const doc = await call("frappe.client.get", { doctype: "User", name: userName });
+			if (!isCurrentView(sequence)) return;
+			const canWrite = await hasPermission("User", "write", userName);
+			if (!isCurrentView(sequence)) return;
+			const readOnlyFields = [
+				["full_name", "Full name"],
+				["email", "Email"],
+				["phone", "Phone"],
+				["mobile_no", "Mobile"],
+				["language", "Language"],
+				["time_zone", "Time zone"],
+			];
+			const readOnlyHtml = readOnlyFields.map(([field, label]) => `
+				<label class="portal-field"><span>${escapeHtml(label)}</span>
+					<input value="${escapeHtml(doc[field] || "")}" readonly>
+				</label>`).join("");
+			const profileFields = [
+				["location", "Location"],
+				["interest", "Interests"],
+				["bio", "Bio"],
+			];
+			const profileHtml = profileFields.map(([field, label]) => `
+				<label class="portal-field"><span>${escapeHtml(label)}</span>
+					${field === "bio"
+						? `<textarea name="${field}" ${canWrite ? "" : "readonly"}>${escapeHtml(doc[field] || "")}</textarea>`
+						: `<input name="${field}" value="${escapeHtml(doc[field] || "")}" ${canWrite ? "" : "readonly"}>`}
+				</label>`).join("");
+			content.innerHTML = section("My Profile", "Only location, interests, and bio are submitted through Frappe’s signed-in profile API.", `
+				<form id="portal-profile-form">
+					<div class="portal-form-grid">${readOnlyHtml}${profileHtml}</div>
+					<div class="form-feedback" id="profile-feedback" role="status" aria-live="polite"></div>
+					<div class="form-actions">
+						<button class="button button-primary" type="submit" ${canWrite ? "" : "hidden"}>Save profile</button>
+						<button class="button button-light" type="button" data-return-workspace="${escapeHtml(currentWorkspace)}">Back</button>
+					</div>
+				</form>`);
+			lastDataRefresh = Date.now();
+			content.querySelector("#portal-profile-form").addEventListener("submit", async (event) => {
+				event.preventDefault();
+				const form = event.currentTarget;
+				const feedback = form.querySelector("#profile-feedback");
+				const submit = form.querySelector('[type="submit"]');
+				submit.disabled = true;
+				feedback.textContent = "Saving…";
+				try {
+					if (!await hasPermission("User", "write", userName)) throw permissionDenied();
+					const profileInfo = Object.fromEntries(profileFields.map(([field]) => [field, form.elements[field].value]));
+					await call("frappe.desk.page.user_profile.user_profile.update_profile_info", {
+						profile_info: profileInfo,
+					});
+					await renderProfile();
+				} catch (error) {
+					feedback.textContent = errorMessage(error);
+					submit.disabled = false;
+				}
+			});
+		} catch (error) {
+			if (isCurrentView(sequence)) content.innerHTML = emptyState("Profile unavailable", errorMessage(error));
+		}
+	};
+
+	const renderSearchResult = async (result) => {
+		searchResults.hidden = true;
+		searchInput.setAttribute("aria-expanded", "false");
+		searchInput.value = result.label;
+		if (result.kind === "create") return renderDocumentEditor(result.doctype);
+		if (result.kind === "report") return renderReportView(result.name);
+		if (result.kind === "doctype") return renderRecordsView(result.name);
+		if (result.kind === "setting") return renderRecordView(result.doctype, result.name);
+		return renderRecordView(result.doctype, result.name);
+	};
+
+	const setupGlobalSearch = () => {
+		let searchSequence = 0;
+		let currentResults = [];
+		const closeResults = () => {
+			searchResults.hidden = true;
+			searchInput.setAttribute("aria-expanded", "false");
+			currentResults = [];
+		};
+		const renderResults = (results) => {
+			currentResults = results;
+			searchResults.innerHTML = results.length
+				? results.map((result, index) => `
+					<button type="button" role="option" aria-selected="false" tabindex="${index ? "-1" : "0"}"
+						data-search-index="${index}">
+						<span class="search-result-label">${escapeHtml(result.label)}</span>
+						<span class="search-result-meta">${escapeHtml(result.kindLabel)} · ${escapeHtml(result.doctype || "Report")}</span>
+					</button>`).join("")
+				: `<p class="search-empty" role="status">No permitted results found.</p>`;
+			searchResults.hidden = false;
+			searchInput.setAttribute("aria-expanded", "true");
+		};
+		const runSearch = async () => {
+			const query = searchInput.value.trim();
+			const sequence = ++searchSequence;
+			if (query.length < 2) return closeResults();
+			searchResults.innerHTML = `<p class="search-empty" role="status">Searching…</p>`;
+			searchResults.hidden = false;
+			searchInput.setAttribute("aria-expanded", "true");
+			const canSearchAdministration = isAdministrator || roles.has("System Manager");
+			const types = [...new Set([...Object.keys(recordDefinitions), "Report", "DocType", ...(canSearchAdministration ? ["User", "Role", "Workflow", "Number Card", "Dashboard Chart"] : [])])];
+			let requestFailures = 0;
+			const groups = await Promise.all(types.map(async (doctype) => {
+				try {
+					if (doctype !== "Report" && doctype !== "DocType" && !await canSearchDoctype(doctype)) return [];
+					const rows = await call("frappe.desk.search.search_link", {
+						doctype,
+						txt: query,
+						page_length: 3,
+					});
+					const list = Array.isArray(rows) ? rows : [];
+					if (doctype === "Report") {
+						const checked = await Promise.all(list.map(async (row) => {
+							try {
+								await call("frappe.desk.query_report.get_script", { report_name: row.value });
+								return {
+									kind: "report",
+									kindLabel: "Report",
+									doctype,
+									name: row.value,
+									label: row.label || row.value,
+								};
+							} catch {
+								return null;
+							}
+						}));
+						return checked.filter(Boolean);
+					}
+					return list.map((row) => ({
+						kind: doctype === "DocType" ? "doctype" : "record",
+						kindLabel: doctype === "DocType" ? "Settings" : "Record",
+						doctype,
+						name: row.value,
+						label: row.label || row.value,
+					}));
+				} catch {
+					requestFailures += 1;
+					return [];
+				}
+			}));
+			if (sequence !== searchSequence) return;
+			const settingResults = await Promise.all(["System Settings", "Website Settings", "Global Defaults"]
+				.filter((name) => name.toLowerCase().includes(query.toLowerCase()))
+				.map(async (name) => {
+					try {
+						return await hasPermission(name, "read", name)
+							? { kind: "setting", kindLabel: "Setting", doctype: name, name, label: name }
+							: null;
+					} catch {
+						return null;
+					}
+				}));
+			const createResults = await Promise.all(searchableCreateActions
+				.filter((action) => action.label.toLowerCase().includes(query.toLowerCase())
+					|| action.doctype.toLowerCase().includes(query.toLowerCase()))
+				.map(async (action) => {
+					try {
+						return await hasPermission(action.doctype, "create")
+							? {
+								kind: "create",
+								kindLabel: "Create",
+								doctype: action.doctype,
+								name: action.doctype,
+								label: action.label,
+							}
+							: null;
+					} catch {
+						return null;
+					}
+				}));
+			const results = [...createResults, ...groups.flat(), ...settingResults].filter(Boolean).slice(0, 10);
+			if (!results.length && requestFailures === types.length) {
+				searchResults.innerHTML = `<p class="search-empty" role="status">Search is temporarily unavailable. Try again.</p>`;
+				return;
+			}
+			renderResults(results);
+		};
+
+		searchInput.addEventListener("input", () => {
+			clearTimeout(searchInput.searchTimer);
+			searchInput.searchTimer = setTimeout(runSearch, 220);
+		});
+		searchInput.addEventListener("keydown", (event) => {
+			const options = [...searchResults.querySelectorAll('[role="option"]')];
+			if (event.key === "Escape") return closeResults();
+			if (event.key === "ArrowDown" && options.length) {
+				event.preventDefault();
+				options.forEach((option, index) => {
+					option.tabIndex = index === 0 ? 0 : -1;
+					option.setAttribute("aria-selected", String(index === 0));
+				});
+				options[0].focus();
+			} else if (event.key === "ArrowUp" && options.length) {
+				event.preventDefault();
+				const lastIndex = options.length - 1;
+				options.forEach((option, index) => {
+					option.tabIndex = index === lastIndex ? 0 : -1;
+					option.setAttribute("aria-selected", String(index === lastIndex));
+				});
+				options[lastIndex].focus();
+			} else if (event.key === "Enter" && currentResults[0]) {
+				event.preventDefault();
+				renderSearchResult(currentResults[0]);
+			}
+		});
+		searchResults.addEventListener("keydown", (event) => {
+			const options = [...searchResults.querySelectorAll('[role="option"]')];
+			const active = options.indexOf(document.activeElement);
+			if (!options.length) return;
+			if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+				event.preventDefault();
+				const direction = event.key === "ArrowDown" ? 1 : -1;
+				const nextIndex = (active + direction + options.length) % options.length;
+				options.forEach((option, index) => {
+					option.tabIndex = index === nextIndex ? 0 : -1;
+					option.setAttribute("aria-selected", String(index === nextIndex));
+				});
+				options[nextIndex].focus();
+			} else if (event.key === "Escape") {
+				closeResults();
+				searchInput.focus();
+			}
+		});
+		searchResults.addEventListener("click", (event) => {
+			const option = event.target.closest("[data-search-index]");
+			if (option) renderSearchResult(currentResults[Number(option.dataset.searchIndex)]);
+		});
+		document.addEventListener("click", (event) => {
+			if (!globalTools.contains(event.target)) closeResults();
+		});
+	};
+
+	const renderCommissionReport = async () => {
+		const monthDate = new Date().toISOString().slice(0, 10);
+		const sectionId = "commission-report-content";
+		content.insertAdjacentHTML("beforeend", section(
+			"Monthly sales commission",
+			"Uses submitted Sales Invoices, Sales Team allocation, returns, and the saved SmartBuy commission report.",
+			`<div class="report-controls">
+				<label for="commission-company">Company</label><select id="commission-company" required><option value="">Loading companies…</option></select>
+				<label for="commission-month">Month</label><input id="commission-month" type="date" value="${monthDate}">
+				<span id="${sectionId}" class="loading-state">Loading report…</span>
+			</div>`,
+			`<a class="portal-link" href="/app/query-report/SmartBuy%20Monthly%20Sales%20Commission">Open report in Desk</a>`,
+		));
+		const target = content.querySelector(`#${sectionId}`);
+		const companyInput = content.querySelector("#commission-company");
+		const monthInput = content.querySelector("#commission-month");
+		let reportSequence = 0;
+		const load = async (company) => {
+			const sequence = ++reportSequence;
+			const monthDate = monthInput.value;
+			target.textContent = "Loading report…";
+			try {
+				if (!company) throw new Error("Choose a company to run the saved report.");
+				const report = await call("frappe.desk.query_report.run", {
+					report_name: "SmartBuy Monthly Sales Commission",
+					filters: { company, month_date: monthDate },
+				});
+				if (sequence === reportSequence && target.isConnected) {
+					target.innerHTML = buildReportTable(report);
+					lastDataRefresh = Date.now();
+				}
+			} catch (error) {
+				if (sequence === reportSequence && target.isConnected) {
+					target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Report unavailable", errorMessage(error));
+					if (!permissionError(error)) {
+						showAlert(`Commission report unavailable. ${errorMessage(error)}`, {
+							label: "Retry",
+							onClick: () => load(companyInput.value),
+						});
+					}
+				}
+			}
+		};
+		try {
+			const companies = await call("frappe.client.get_list", {
+				doctype: "Company",
+				fields: ["name"],
+				order_by: "name asc",
+				limit_page_length: 100,
+			});
+			const defaultCompany = frappe.boot?.sysdefaults?.company || "";
+			companyInput.innerHTML = `<option value="">Choose a company</option>${(companies || []).map((company) =>
+				`<option value="${escapeHtml(company.name)}">${escapeHtml(company.name)}</option>`).join("")}`;
+			if (companies?.some((company) => company.name === defaultCompany)) companyInput.value = defaultCompany;
+			else if (companies?.length === 1) companyInput.value = companies[0].name;
+			companyInput.addEventListener("change", () => load(companyInput.value));
+			monthInput.addEventListener("change", () => load(companyInput.value));
+			if (companyInput.value) await load(companyInput.value);
+			else target.innerHTML = emptyState("Choose a company", "The report requires a company and month.");
+		} catch (error) {
+			target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Company list unavailable", errorMessage(error));
+			if (target.isConnected && !permissionError(error)) {
+				showAlert(`Company list unavailable. ${errorMessage(error)}`, {
+					label: "Retry",
+					onClick: () => loadWorkspace(currentWorkspace),
+				});
+			}
+		}
+	};
+
+	const renderOverview = async (sequence) => {
+		content.innerHTML = section(
+			"Configured SmartBuy metrics",
+			"Each value comes from the matching saved Number Card. A successful zero is shown as 0; access and load errors stay explicit.",
+			`<div id="metric-card-content" class="loading-state">Loading saved metrics…</div>`,
+		);
+		await renderMetricCards(content.querySelector("#metric-card-content"));
+		if (!isCurrentView(sequence)) return;
+		if (["Sales User", "Sales Manager", "Management"].some((role) => roles.has(role)) || isAdministrator) {
+			await renderFollowupReport();
+			if (!isCurrentView(sequence)) return;
+		}
+		await renderDashboardCharts(sequence);
+		if (!isCurrentView(sequence)) return;
+		await renderCommissionReport();
+	};
+
+	const renderWorkspace = async (workspace, sequence) => {
+		const page = pageDefinitions[workspace];
+		if (!page) return renderOverview(sequence);
+		if (workspace === "management") {
+			await renderOverview(sequence);
+			return;
+		}
+		content.innerHTML = "";
+		if (workspace === "crm") await renderMetricCardsForWorkspace("crm");
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "selling") await renderMetricCardsForWorkspace("selling");
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "buying") await renderMetricCardsForWorkspace("buying");
+		if (!isCurrentView(sequence)) return;
+		if (["crm", "selling", "buying"].includes(workspace)) await renderQuickActions(workspace, sequence);
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "admin") await renderAdminSettings(page.settings, sequence);
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "selling") renderAnalyticsEntry("Sales Analytics", "Sales Analytics by Customer Group", sequence);
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "buying") renderAnalyticsEntry("Purchase Analytics", "Purchase Analytics by Supplier", sequence);
+		if (!isCurrentView(sequence)) return;
+		await Promise.all(page.doctypes.map((doctype) => renderRecordsSection(doctype, { sequence })));
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "crm") await renderFollowupReport();
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "crm") await renderDashboardCharts(sequence);
+		if (!isCurrentView(sequence)) return;
+		if (workspace === "selling") await renderCommissionReport();
+	};
+
+	const renderMetricCardsForWorkspace = async (workspace) => {
+		const targetId = `${workspace}-metric-cards`;
+		content.insertAdjacentHTML("beforeend", section(
+			"SmartBuy metrics",
+			"Values use saved Number Card filters and signed-in user permissions.",
+			`<div id="${targetId}" class="loading-state">Loading metrics…</div>`,
+		));
+		await renderMetricCards(content.querySelector(`#${targetId}`), workspace);
+	};
+
+	let currentWorkspace = "overview";
+
+	const loadWorkspace = (workspace) => {
+		const sequence = beginView({ type: "workspace", workspace });
+		requestedWorkspace = { workspace, sequence };
+		currentWorkspace = workspace;
+		if (workspaceLoadPromise) return workspaceLoadPromise;
+		workspaceLoadPromise = (async () => {
+			while (requestedWorkspace) {
+				const request = requestedWorkspace;
+				requestedWorkspace = null;
+				if (!isCurrentView(request.sequence)) continue;
+				const nextWorkspace = request.workspace;
+				currentWorkspace = nextWorkspace;
+				showAlert("");
+				const page = pageDefinitions[nextWorkspace];
+				document.querySelector("#workspace-title").textContent = page?.title || "Overview";
+				document.querySelector("#workspace-description").textContent = page?.description || "Your permitted work, connected to live ERPNext records.";
+				nav.querySelectorAll("button").forEach((button) => {
+					button.setAttribute("aria-current", button.dataset.workspace === nextWorkspace ? "page" : "false");
+				});
+				content.innerHTML = `<div class="empty-state"><strong>Loading workspace</strong>Reading live data with your current ERPNext permissions…</div>`;
+				try {
+					if (nextWorkspace === "overview" || nextWorkspace === "management") await renderOverview(request.sequence);
+					else await renderWorkspace(nextWorkspace, request.sequence);
+					if (isCurrentView(request.sequence)) lastDataRefresh = Date.now();
+				} catch (error) {
+					if (isCurrentView(request.sequence)) content.innerHTML = emptyState("Workspace unavailable", errorMessage(error));
+				}
+			}
+		})().finally(() => {
+			workspaceLoadPromise = null;
+			if (requestedWorkspace) {
+				const pendingWorkspace = requestedWorkspace.workspace;
+				loadWorkspace(pendingWorkspace);
+			}
+		});
+		return workspaceLoadPromise;
+	};
+
+	const captureWorkspaceControls = () => [...content.querySelectorAll("input, select, textarea")].map((control) => ({
+		type: control.type,
+		value: control.value,
+		checked: control.checked,
+	}));
+
+	const restoreWorkspaceControls = (snapshot) => {
+		const controls = [...content.querySelectorAll("input, select, textarea")];
+		snapshot.forEach((saved, index) => {
+			const control = controls[index];
+			if (!control || control.type !== saved.type) return;
+			if (control.type === "checkbox") control.checked = saved.checked;
+			else control.value = saved.value;
+			control.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+	};
+
+	const refreshStaleView = async () => {
+		if (!authenticated || document.hidden || Date.now() - lastDataRefresh < 60_000 || focusRefreshPromise) return;
+		const view = currentView;
+		const scrollPosition = window.scrollY;
+		focusRefreshPromise = (async () => {
+			if (view.type === "workspace") {
+				const controls = captureWorkspaceControls();
+				await loadWorkspace(view.workspace);
+				if (currentView.type !== "workspace" || currentView.workspace !== view.workspace) return;
+				restoreWorkspaceControls(controls);
+				window.scrollTo(0, scrollPosition);
+				lastDataRefresh = Date.now();
+				return;
+			}
+			if (["record", "doctype", "report", "drilldown", "chart"].includes(view.type) && typeof view.refresh === "function") {
+				await view.refresh();
+				if (currentView.type === "report" || currentView.type === "drilldown" || currentView.type === "chart") lastDataRefresh = Date.now();
+			}
+		})().finally(() => {
+			focusRefreshPromise = null;
+		});
+		await focusRefreshPromise;
+	};
+
+	const initAuthenticated = async () => {
+		publicHome.hidden = true;
+		authenticatedHome.hidden = false;
+		globalTools.hidden = false;
+		loginLink.hidden = true;
+		userLabel.hidden = false;
+		const displayName = user.full_name || userName;
+		userLabel.textContent = displayName;
+		avatar.textContent = (displayName || "S").trim().charAt(0).toUpperCase();
+
+		const renderWorkspaceNav = () => {
+			const available = workspaces.filter(hasWorkspace);
+			const groups = [
+				{ label: "Overview", ids: ["overview"] },
+				{ label: "Sales & customer", ids: ["crm", "selling"] },
+				{ label: "Buying", ids: ["buying"] },
+				{ label: "Insights & administration", ids: ["management", "admin"] },
+			];
+			nav.innerHTML = groups.map((group) => {
+				const items = available.filter((workspace) => group.ids.includes(workspace.id));
+				if (!items.length) return "";
+				return `<div class="workspace-nav-group">
+					<p class="sidebar-label">${escapeHtml(group.label)}</p>
+					${items.map((workspace) => `
+						<button type="button" data-workspace="${escapeHtml(workspace.id)}">
+							<span class="nav-icon" aria-hidden="true">${escapeHtml(workspace.icon)}</span>${escapeHtml(workspace.label)}
+						</button>`).join("")}
+				</div>`;
+			}).join("");
+		};
+
+		const fetchRoles = async () => {
+			roles.clear();
+			isAdministrator = false;
+			renderWorkspaceNav();
+			if (!userName || userName === "Guest") throw new Error("Your signed-in user could not be identified.");
+			const assignedRoles = await call("frappe.core.doctype.user.user.get_roles", { uid: userName });
+			if (!Array.isArray(assignedRoles)) throw new Error("The server returned an invalid role list.");
+			roles.clear();
+			assignedRoles.forEach((role) => roles.add(role));
+			isAdministrator = userName === "Administrator";
+			renderWorkspaceNav();
+		};
+
+		const roleLoadMessage = (error) =>
+			`Workspace access could not be loaded. ${errorMessage(error)}`;
+		const retryRoleLoad = async (button) => {
+			if (button) {
+				button.disabled = true;
+				button.textContent = "Retrying…";
+			}
+			try {
+				await fetchRoles();
+				showAlert("");
+				await loadWorkspace(currentWorkspace);
+			} catch (error) {
+				roles.clear();
+				isAdministrator = false;
+				renderWorkspaceNav();
+				await loadWorkspace("overview");
+				showAlert(roleLoadMessage(error), {
+					label: "Retry",
+					onClick: (event) => retryRoleLoad(event.currentTarget),
+				});
+			}
+		};
+
+		let roleLoadError = "";
+		try {
+			await fetchRoles();
+		} catch (error) {
+			roleLoadError = roleLoadMessage(error);
+		}
+		renderWorkspaceNav();
+
+		nav.addEventListener("click", (event) => {
+			const button = event.target.closest("[data-workspace]");
+			if (!button) return;
+			loadWorkspace(button.dataset.workspace);
+			sidebar.classList.remove("open");
+			menuToggle.setAttribute("aria-expanded", "false");
+		});
+
+		content.addEventListener("click", async (event) => {
+			const portalAction = event.target.closest("[data-portal-doctype]");
+			if (portalAction) {
+				await renderDocumentEditor(portalAction.dataset.portalDoctype);
+				return;
+			}
+			const singleton = event.target.closest("[data-singleton-doctype]");
+			if (singleton) return renderRecordView(singleton.dataset.singletonDoctype, singleton.dataset.singletonDoctype);
+			const editButton = event.target.closest("[data-edit-doctype]");
+			if (editButton) return renderDocumentEditor(editButton.dataset.editDoctype, editButton.dataset.editName);
+			const mapButton = event.target.closest("[data-map-method]");
+			if (mapButton) return mapRecord(mapButton);
+			const commentButton = event.target.closest("[data-add-comment-doctype]");
+			if (commentButton) return renderDiscussionForm(commentButton.dataset.addCommentDoctype, commentButton.dataset.addCommentName);
+			const eventButton = event.target.closest("[data-add-event-doctype]");
+			if (eventButton) return renderMeetingForm(eventButton.dataset.addEventDoctype, eventButton.dataset.addEventName);
+			const submitButton = event.target.closest("[data-submit-doctype]");
+			if (submitButton) return submitDocument(submitButton);
+			const workflowAction = event.target.closest("[data-workflow-action]");
+			if (workflowAction) return applyWorkflowAction(workflowAction);
+			const workflowButton = event.target.closest("[data-workflow-doctype]");
+			if (workflowButton) return renderWorkflowActions(workflowButton);
+			const cardButton = event.target.closest("[data-card-index]");
+			if (cardButton) return openCardDrilldown(cardButton);
+			const metricButton = event.target.closest("[data-card-name]");
+			if (metricButton) return openCardDrilldown(metricButton);
+			const reportButton = event.target.closest("[data-open-report]");
+			if (reportButton) return renderReportView(reportButton.dataset.openReport);
+			const chartButton = event.target.closest("[data-open-chart]");
+			if (chartButton) return renderSavedChartView(chartButton.dataset.openChart);
+			const chartDrilldownButton = event.target.closest("[data-chart-doctype]");
+			if (chartDrilldownButton) return openChartDrilldown(chartDrilldownButton);
+			const returnButton = event.target.closest("[data-return-workspace]");
+			if (returnButton) return loadWorkspace(returnButton.dataset.returnWorkspace);
+			const recordLink = event.target.closest("[data-record-doctype][data-record-name]");
+			if (recordLink) return renderRecordView(recordLink.dataset.recordDoctype, recordLink.dataset.recordName);
+		});
+
+		profileButton.addEventListener("click", () => {
+			const open = profileMenu.hidden;
+			profileMenu.hidden = !open;
+			profileButton.setAttribute("aria-expanded", String(open));
+		});
+		profileMenu.addEventListener("click", async (event) => {
+			if (event.target.closest('[data-profile-action="profile"]')) {
+				profileMenu.hidden = true;
+				profileButton.setAttribute("aria-expanded", "false");
+				await renderProfile();
+			}
+			if (event.target.closest("#portal-sign-out")) {
+				const button = event.target.closest("#portal-sign-out");
+				button.disabled = true;
+				try {
+					await call("logout");
+					location.replace("/smartbuy");
+				} catch (error) {
+					button.disabled = false;
+					showAlert(`Sign out failed. ${errorMessage(error)}`);
+				}
+			}
+		});
+		document.addEventListener("click", (event) => {
+			if (!profileButton.contains(event.target) && !profileMenu.contains(event.target)) {
+				profileMenu.hidden = true;
+				profileButton.setAttribute("aria-expanded", "false");
+			}
+			if (sidebar.classList.contains("open")
+				&& !sidebar.contains(event.target)
+				&& !menuToggle.contains(event.target)) {
+				sidebar.classList.remove("open");
+				menuToggle.setAttribute("aria-expanded", "false");
+			}
+		});
+		document.addEventListener("keydown", (event) => {
+			if (event.key === "Escape" && !profileMenu.hidden) {
+				profileMenu.hidden = true;
+				profileButton.setAttribute("aria-expanded", "false");
+				profileButton.focus();
+			}
+			if (event.key === "Escape" && sidebar.classList.contains("open")) {
+				sidebar.classList.remove("open");
+				menuToggle.setAttribute("aria-expanded", "false");
+				menuToggle.focus();
+			}
+		});
+
+		menuToggle.addEventListener("click", () => {
+			const open = sidebar.classList.toggle("open");
+			menuToggle.setAttribute("aria-expanded", String(open));
+		});
+		document.addEventListener("visibilitychange", () => {
+			if (!document.hidden) refreshStaleView();
+		});
+		window.addEventListener("focus", refreshStaleView);
+		setupGlobalSearch();
+
+		await loadWorkspace("overview");
+		if (roleLoadError) {
+			showAlert(roleLoadError, {
+				label: "Retry",
+				onClick: (event) => retryRoleLoad(event.currentTarget),
+			});
+		}
+	};
+
+	if (authenticated) initAuthenticated();
+	else {
+		publicHome.hidden = false;
+		authenticatedHome.hidden = true;
+	}
+})();
