@@ -1,0 +1,58 @@
+[
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-07 13:52:25.612428",
+  "name": "Existing Customer",
+  "source_name": "Existing Customer"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:00:38.323771",
+  "name": "Telephone",
+  "source_name": "Telephone"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:01:01.588422",
+  "name": "Website",
+  "source_name": "Website"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:01:20.246433",
+  "name": "Email",
+  "source_name": "Email"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:01:47.201626",
+  "name": "Social Media",
+  "source_name": "Social Media"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:03:10.887818",
+  "name": "Marketing Campaigns",
+  "source_name": "Marketing Campaigns"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:03:56.077862",
+  "name": "Direct Sales",
+  "source_name": "Direct Sales"
+ }
+]

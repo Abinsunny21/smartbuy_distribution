@@ -1,0 +1,73 @@
+[
+ {
+  "cards": [
+   {
+    "card": "SmartBuy Supplier Quotations Pending Review",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   },
+   {
+    "card": "SmartBuy Total Suppliers",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   },
+   {
+    "card": "SmartBuy Total Sales Orders",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   },
+   {
+    "card": "SmartBuy Quotations Pending Approval",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   },
+   {
+    "card": "SmartBuy Total Quotations",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   },
+   {
+    "card": "SmartBuy Total Leads",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   },
+   {
+    "card": "SmartBuy Purchase Orders Pending Approval",
+    "parent": "SmartBuy Overview",
+    "parentfield": "cards",
+    "parenttype": "Dashboard"
+   }
+  ],
+  "chart_options": null,
+  "charts": [
+   {
+    "chart": "Lead Source",
+    "parent": "SmartBuy Overview",
+    "parentfield": "charts",
+    "parenttype": "Dashboard",
+    "width": "Half"
+   },
+   {
+    "chart": "SmartBuy Opportunities by Status",
+    "parent": "SmartBuy Overview",
+    "parentfield": "charts",
+    "parenttype": "Dashboard",
+    "width": "Half"
+   }
+  ],
+  "dashboard_name": "SmartBuy Overview",
+  "docstatus": 0,
+  "doctype": "Dashboard",
+  "is_default": 0,
+  "is_standard": 0,
+  "modified": "2026-12-09 16:57:07.748690",
+  "module": null,
+  "name": "SmartBuy Overview"
+ }
+]

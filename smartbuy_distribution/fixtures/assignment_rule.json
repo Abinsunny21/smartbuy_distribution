@@ -1,0 +1,138 @@
+[
+ {
+  "assign_condition": "source != \"Direct Sales\"",
+  "assignment_days": [
+   {
+    "day": "Monday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Tuesday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Wednesday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Thursday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Friday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Saturday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Sunday",
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   }
+  ],
+  "close_condition": null,
+  "current_index": 0,
+  "description": "Automatic Assignment",
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Assignment Rule",
+  "document_type": "Lead",
+  "due_date_based_on": null,
+  "field": null,
+  "last_user": null,
+  "modified": "2026-12-08 12:33:06.836377",
+  "name": "SmartBuy Lead Assignment",
+  "priority": 0,
+  "rule": "Round Robin",
+  "unassign_condition": null,
+  "users": [
+   {
+    "parent": "SmartBuy Lead Assignment",
+    "parentfield": "users",
+    "parenttype": "Assignment Rule",
+    "user": "salesexecutive@gmail.com",
+    "weight": 1
+   }
+  ],
+  "weighted_users": []
+ },
+ {
+  "assign_condition": "source == \"Direct Sales\"",
+  "assignment_days": [
+   {
+    "day": "Monday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Tuesday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Wednesday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Thursday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Friday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Saturday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   },
+   {
+    "day": "Sunday",
+    "parent": "SmartBuy Direct Sales Assignment",
+    "parentfield": "assignment_days",
+    "parenttype": "Assignment Rule"
+   }
+  ],
+  "close_condition": null,
+  "current_index": 0,
+  "description": "Automatic Assignment",
+  "disabled": 0,
+  "docstatus": 0,
+  "doctype": "Assignment Rule",
+  "document_type": "Lead",
+  "due_date_based_on": null,
+  "field": "lead_owner",
+  "last_user": null,
+  "modified": "2026-12-08 12:32:55.810852",
+  "name": "SmartBuy Direct Sales Assignment",
+  "priority": 0,
+  "rule": "Based on Field",
+  "unassign_condition": null,
+  "users": [],
+  "weighted_users": []
+ }
+]

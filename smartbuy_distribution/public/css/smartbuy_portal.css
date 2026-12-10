@@ -1022,7 +1022,9 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 	box-shadow: var(--sb-shadow);
 }
 
-.portal-profile-menu button {
+.portal-profile-menu button,
+.portal-profile-menu a {
+	display: block;
 	padding: 10px 12px;
 	border: 0;
 	border-radius: 5px;
@@ -1031,11 +1033,14 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 	font: inherit;
 	font-size: 13px;
 	text-align: left;
+	text-decoration: none;
 	cursor: pointer;
 }
 
 .portal-profile-menu button:hover,
-.portal-profile-menu button:focus-visible {
+.portal-profile-menu button:focus-visible,
+.portal-profile-menu a:hover,
+.portal-profile-menu a:focus-visible {
 	outline: none;
 	background: #f3f1e9;
 }
@@ -1218,6 +1223,28 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 	border: 1px solid var(--sb-border);
 	border-radius: 8px;
 	background: #fbfbf8;
+}
+
+.portal-crm-note {
+	padding: 12px 0;
+	border-top: 1px solid var(--sb-border);
+}
+
+.portal-crm-note-meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	margin-bottom: 6px;
+	color: var(--sb-muted);
+	font-size: 11px;
+}
+
+.portal-crm-note-content {
+	color: var(--sb-ink);
+	font-size: 13px;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }
 
 .chart-drilldown {

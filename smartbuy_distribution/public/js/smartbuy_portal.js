@@ -33,7 +33,18 @@
 	const pricingRequestSequence = new WeakMap();
 	const quotationRefreshSequence = new WeakMap();
 	const searchableReadPermission = new Map();
+	// Keep navigation descriptors in tab history. Draft values stay in memory.
+	const editorDrafts = new Map();
+	const sameRoute = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 	const beginView = (view) => {
+		const { refresh, ...descriptor } = view;
+		const route = { workspace: currentWorkspace, ...descriptor };
+		const previous = history.state?.smartbuy;
+		if (!previous || previous.user !== userName) {
+			history.replaceState({ smartbuy: { user: userName, route } }, "");
+		} else if (!sameRoute(previous.route, route)) {
+			history.pushState({ smartbuy: { user: userName, route } }, "");
+		}
 		viewSequence += 1;
 		currentView = { ...view, sequence: viewSequence };
 		return viewSequence;
@@ -425,7 +436,7 @@
 				? `<button class="table-action" type="button" data-card-name="${name}">View metric</button>`
 				: "";
 			return `<tr>${cells}<td>
-				<button class="table-action" type="button" data-record-doctype="${escapeHtml(doctype)}" data-record-name="${name}">Open record</button>
+				<button class="table-action" type="button" aria-label="View ${escapeHtml(doctype)} ${name}" data-record-doctype="${escapeHtml(doctype)}" data-record-name="${name}">View</button>
 				${reportAction}${chartAction}${metricAction}
 				${workflowEnabled ? `<button class="table-action" type="button" data-workflow-doctype="${escapeHtml(doctype)}" data-workflow-name="${name}">Workflow actions</button>` : ""}
 			</td></tr>`;
@@ -580,11 +591,14 @@
 				: ["Int", "Float", "Currency", "Percent"].includes(field.fieldtype) ? 'step="any"' : "";
 			const linkDoctype = field.fieldtype === "Dynamic Link" ? dynamicLinkDoctype : field.options;
 			const listId = ["Link", "Dynamic Link"].includes(field.fieldtype) && linkDoctype
-				? `list="link-options-${fieldName}-${childIndex ?? "parent"}"` : "";
-			const datalist = ["Link", "Dynamic Link"].includes(field.fieldtype) && linkDoctype
+				? `list="link-options-${fieldName}-${childIndex ?? "parent"}"` : field.fieldtype === "Dynamic Link"
+					? `list="link-options-${fieldName}-${childIndex ?? "parent"}"` : "";
+			const datalist = ["Link", "Dynamic Link"].includes(field.fieldtype) && (linkDoctype || field.fieldtype === "Dynamic Link")
 				? `<datalist id="link-options-${fieldName}-${childIndex ?? "parent"}"></datalist>` : "";
+			const dynamicLinkField = field.fieldtype === "Dynamic Link"
+				? `data-link-options-field="${escapeHtml(field.options)}"` : "";
 			control = `<input type="${inputType}" ${key} value="${escapeHtml(inputValue)}" ${required} ${readonly} ${step} ${listId}
-				${linkDoctype ? `data-link-doctype="${escapeHtml(linkDoctype)}"` : ""}>${datalist}`;
+				${linkDoctype ? `data-link-doctype="${escapeHtml(linkDoctype)}"` : ""} ${dynamicLinkField}>${datalist}`;
 		}
 		return `<label class="portal-field"><span>${label}${requiredField ? " *" : ""}</span>${control}</label>`;
 	};
@@ -654,32 +668,53 @@
 	};
 
 	const setupLinkInputs = (form) => {
-		form.querySelectorAll("[data-link-doctype]").forEach((input) => {
-			input.addEventListener("input", () => {
-				clearTimeout(input.lookupTimer);
-				const query = input.value.trim();
-				const list = input.list;
-				if (!list || query.length < 2) {
-					if (list) list.replaceChildren();
-					return;
+		const loadOptions = (input) => {
+			clearTimeout(input.lookupTimer);
+			const query = input.value.trim();
+			const list = input.list;
+			if (!list || query.length < 2 || !input.dataset.linkDoctype) {
+				if (list && (query.length < 2 || !input.dataset.linkDoctype)) list.replaceChildren();
+				return;
+			}
+			input.lookupTimer = setTimeout(async () => {
+				const sequence = (input.lookupSequence || 0) + 1;
+				input.lookupSequence = sequence;
+				const doctype = input.dataset.linkDoctype;
+				try {
+					const rows = await call("frappe.desk.search.search_link", {
+						doctype,
+						txt: query,
+						page_length: 10,
+					});
+					if (sequence !== input.lookupSequence || !input.isConnected
+						|| doctype !== input.dataset.linkDoctype || query !== input.value.trim()) return;
+					list.innerHTML = (rows || []).map((row) =>
+						`<option value="${escapeHtml(row.value)}" label="${escapeHtml(row.label || row.value)}">${escapeHtml(row.label || row.value)}</option>`).join("");
+				} catch (error) {
+					const feedback = form.querySelector(".form-feedback");
+					if (feedback) feedback.textContent = `Link lookup failed. ${errorMessage(error)}`;
 				}
-				input.lookupTimer = setTimeout(async () => {
-					const sequence = (input.lookupSequence || 0) + 1;
-					input.lookupSequence = sequence;
-					try {
-						const rows = await call("frappe.desk.search.search_link", {
-							doctype: input.dataset.linkDoctype,
-							txt: query,
-							page_length: 10,
-						});
-						if (sequence !== input.lookupSequence || !input.isConnected) return;
-						list.innerHTML = (rows || []).map((row) =>
-							`<option value="${escapeHtml(row.value)}">${escapeHtml(row.label || row.value)}</option>`).join("");
-					} catch (error) {
-						const feedback = form.querySelector(".form-feedback");
-						if (feedback) feedback.textContent = `Link lookup failed. ${errorMessage(error)}`;
-					}
-				}, 250);
+			}, 250);
+		};
+		form.querySelectorAll("[data-link-doctype], [data-link-options-field]").forEach((input) => {
+			input.addEventListener("input", () => {
+				loadOptions(input);
+			});
+		});
+		form.addEventListener("change", (event) => {
+			const source = event.target;
+			const parentField = source.dataset.editorField || source.dataset.childField;
+			if (!parentField) return;
+			form.querySelectorAll("[data-link-options-field]").forEach((input) => {
+				if (input.dataset.linkOptionsField !== parentField) return;
+				if (source.dataset.childIndex !== input.dataset.childIndex
+					|| Boolean(source.dataset.childField) !== Boolean(input.dataset.childField)) return;
+				const nextDoctype = source.value.trim();
+				if (nextDoctype === (input.dataset.linkDoctype || "")) return;
+				input.lookupSequence = (input.lookupSequence || 0) + 1;
+				input.dataset.linkDoctype = nextDoctype;
+				if (input.list) input.list.replaceChildren();
+				loadOptions(input);
 			});
 		});
 	};
@@ -930,8 +965,13 @@
 		}
 	};
 
-	const renderDocumentEditor = async (doctype, name = "", suppliedDoc = null) => {
-		const sequence = beginView({ type: "editor", doctype, name });
+	const renderDocumentEditor = async (doctype, name = "", suppliedDoc = null, draftKey = "") => {
+		if (!name) {
+			draftKey ||= crypto.randomUUID();
+			suppliedDoc ||= { doctype };
+			editorDrafts.set(draftKey, suppliedDoc);
+		}
+		const sequence = beginView({ type: "editor", doctype, name, draftKey });
 		const isNew = !name;
 		if (!await hasPermission(doctype, isNew ? "create" : "write", name)) {
 			if (isCurrentView(sequence)) content.innerHTML = emptyState("Read-only access", `Your current ERPNext permissions do not allow ${isNew ? "creating" : "editing"} ${doctype} records.`);
@@ -1014,7 +1054,7 @@
 					const index = Number(removeButton.dataset.childIndex);
 					if (fieldname && doc[fieldname]) doc[fieldname].splice(index, 1);
 				}
-				await renderDocumentEditor(doctype, name, doc);
+				await renderDocumentEditor(doctype, name, doc, draftKey);
 			});
 			form.addEventListener("submit", async (event) => {
 				event.preventDefault();
@@ -1029,7 +1069,10 @@
 						throw new Error(`Your current ERPNext permissions no longer allow ${isNew ? "creating" : "editing"} this record.`);
 					}
 					const saved = await call(isNew ? "frappe.client.insert" : "frappe.client.save", { doc });
-					await loadWorkspace(currentWorkspace);
+					if (draftKey) editorDrafts.delete(draftKey);
+					if (!isCurrentView(sequence)) return;
+					// Replace the completed editor so Back cannot reopen a submitted form.
+					history.replaceState(null, "");
 					if (doctype === "Event" && doc.reference_doctype && doc.reference_docname) {
 						await renderRecordView(doc.reference_doctype, doc.reference_docname);
 					} else {
@@ -1249,7 +1292,8 @@
 				`<div class="portal-action-toolbar">${actionButtons}</div>
 					${workflowHtml}
 					${reviewFormHtml}
-					<div class="portal-form-grid record-fields">${renderEditorBody(doc, meta, docs, false)}</div>`,
+					<div class="portal-form-grid record-fields">${renderEditorBody(doc, meta, docs, false)}</div>
+					${renderOpportunityNotes(doc)}`,
 			);
 			const reviewForm = content.querySelector("[data-supplier-review-form]");
 			reviewForm?.addEventListener("submit", async (event) => {
@@ -1282,6 +1326,26 @@
 		} catch (error) {
 			if (isCurrentView(sequence)) content.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Record unavailable", errorMessage(error));
 		}
+	};
+
+	const renderOpportunityNotes = (doc) => {
+		// Opportunity.notes is hidden in ERPNext metadata, so the generic field renderer omits it.
+		// Render only the field returned by the permission-checked document API; do not read timeline comments.
+		if (doc.doctype !== "Opportunity" || !Array.isArray(doc.notes)) return "";
+		const notes = doc.notes.map((note, index) => ({ ...note, _portalIndex: index }))
+			.sort((a, b) => String(b.added_on || "").localeCompare(String(a.added_on || "")) || a._portalIndex - b._portalIndex);
+		const noteRows = notes.map((note) => `
+			<article class="portal-crm-note">
+				<div class="portal-crm-note-meta">
+					${note.added_on ? `<time>${escapeHtml(note.added_on)}</time>` : ""}
+					${note.added_by ? `<span>${escapeHtml(note.added_by)}</span>` : ""}
+				</div>
+				<div class="portal-crm-note-content">${escapeHtml(note.note || "")}</div>
+			</article>`).join("");
+		return `<section class="portal-section portal-crm-notes" aria-label="CRM Notes">
+			<h3>CRM Notes</h3>
+			${noteRows || `<p class="empty-state">No CRM Notes were returned for this Opportunity.</p>`}
+		</section>`;
 	};
 
 	const renderDocTypeView = async (doctype) => {
@@ -1449,7 +1513,6 @@
 						comment_by: user.full_name || userName,
 					});
 				}
-				await loadWorkspace(currentWorkspace);
 				await renderRecordView(doctype, name);
 				showAlert(`${isOpportunity ? "CRM Note" : "Timeline comment"} saved.`);
 			} catch (error) {
@@ -1732,7 +1795,6 @@
 				doc: { doctype, name },
 				action,
 			});
-			await loadWorkspace(currentWorkspace);
 			await renderRecordView(doctype, name);
 			showAlert(`${action} completed for ${name}. The view has been refreshed from ERPNext.`);
 		} catch (error) {
@@ -1757,7 +1819,6 @@
 				throw permissionDenied();
 			}
 			await call("frappe.client.submit", { doc });
-			await loadWorkspace(currentWorkspace);
 			await renderRecordView(doctype, name);
 			showAlert(`${doctype} ${name} submitted successfully.`);
 		} catch (error) {
@@ -1772,7 +1833,7 @@
 			? cardDefinitions.find((candidate) => candidate.name === button.dataset.cardName)
 			: cardDefinitions[Number(button.dataset.cardIndex)];
 		if (!card) return;
-		const viewToken = beginView({ type: "drilldown" });
+		const viewToken = beginView({ type: "cardRows", cardName: card.name });
 		button.disabled = true;
 		const previous = currentWorkspace;
 		try {
@@ -1874,7 +1935,7 @@
 
 	const openChartDrilldown = async (button) => {
 		const { chartDoctype: doctype, chartField: field, chartValue: value } = button.dataset;
-		const viewToken = beginView({ type: "drilldown" });
+		const viewToken = beginView({ type: "chartRows", doctype, field, value, filters: button.dataset.chartFilters || "[]" });
 		try {
 			const baseFilters = JSON.parse(button.dataset.chartFilters || "[]");
 			const categoryFilter = value ? [doctype, field, "=", value] : [doctype, field, "is", "not set"];
@@ -1951,7 +2012,7 @@
 			const formatted = escapeHtml(value ?? "—");
 			const recordDoctype = column.options || row.doctype;
 			if (column.fieldname === "name" && row.name && recordDoctype) {
-				return `<td><button class="table-action" type="button" data-record-doctype="${escapeHtml(recordDoctype)}" data-record-name="${escapeHtml(row.name)}">${formatted}</button></td>`;
+				return `<td><button class="table-action" type="button" aria-label="View ${escapeHtml(recordDoctype)} ${escapeHtml(row.name)}" data-record-doctype="${escapeHtml(recordDoctype)}" data-record-name="${escapeHtml(row.name)}">View</button></td>`;
 			}
 			return `<td class="${isNumericColumn(column.fieldname, value) ? "numeric-cell" : ""}">${isStatusField(column.fieldname) ? `<span class="status-pill ${statusClass(value)}">${formatted}</span>` : formatted}</td>`;
 		}).join("")}</tr>`).join("");
@@ -2133,7 +2194,7 @@
 	const renderSearchResult = async (result) => {
 		searchResults.hidden = true;
 		searchInput.setAttribute("aria-expanded", "false");
-		searchInput.value = result.label;
+		searchInput.value = "";
 		if (result.kind === "create") return renderDocumentEditor(result.doctype);
 		if (result.kind === "report") return renderReportView(result.name);
 		if (result.kind === "doctype") return renderRecordsView(result.name);
@@ -2145,9 +2206,17 @@
 		let searchSequence = 0;
 		let currentResults = [];
 		const closeResults = () => {
+			clearTimeout(searchInput.searchTimer);
+			searchSequence++;
+			searchResults.replaceChildren();
 			searchResults.hidden = true;
 			searchInput.setAttribute("aria-expanded", "false");
 			currentResults = [];
+		};
+		const selectResult = (result) => {
+			if (!result) return;
+			closeResults();
+			return renderSearchResult(result);
 		};
 		const renderResults = (results) => {
 			currentResults = results;
@@ -2240,6 +2309,7 @@
 						return null;
 					}
 				}));
+			if (sequence !== searchSequence || searchInput.value.trim() !== query) return;
 			const results = [...createResults, ...groups.flat(), ...settingResults].filter(Boolean).slice(0, 10);
 			if (!results.length && requestFailures === types.length) {
 				searchResults.innerHTML = `<p class="search-empty" role="status">Search is temporarily unavailable. Try again.</p>`;
@@ -2249,7 +2319,7 @@
 		};
 
 		searchInput.addEventListener("input", () => {
-			clearTimeout(searchInput.searchTimer);
+			closeResults();
 			searchInput.searchTimer = setTimeout(runSearch, 220);
 		});
 		searchInput.addEventListener("keydown", (event) => {
@@ -2272,7 +2342,7 @@
 				options[lastIndex].focus();
 			} else if (event.key === "Enter" && currentResults[0]) {
 				event.preventDefault();
-				renderSearchResult(currentResults[0]);
+				selectResult(currentResults[0]);
 			}
 		});
 		searchResults.addEventListener("keydown", (event) => {
@@ -2295,7 +2365,7 @@
 		});
 		searchResults.addEventListener("click", (event) => {
 			const option = event.target.closest("[data-search-index]");
-			if (option) renderSearchResult(currentResults[Number(option.dataset.searchIndex)]);
+			if (option) selectResult(currentResults[Number(option.dataset.searchIndex)]);
 		});
 		document.addEventListener("click", (event) => {
 			if (!globalTools.contains(event.target)) closeResults();
@@ -2468,6 +2538,44 @@
 			}
 		});
 		return workspaceLoadPromise;
+	};
+
+	const restorePortalRoute = (entry) => {
+		const route = entry?.user === userName && entry.route;
+		const workspace = workspaces.find((item) => item.id === route?.workspace && hasWorkspace(item));
+		if (!workspace) {
+			history.replaceState(null, "");
+			return loadWorkspace("overview");
+		}
+		currentWorkspace = workspace.id;
+		nav.querySelectorAll("[data-workspace]").forEach((button) => {
+			button.setAttribute("aria-current", button.dataset.workspace === workspace.id ? "page" : "false");
+		});
+		document.querySelector("#workspace-title").textContent = pageDefinitions[workspace.id]?.title || "Overview";
+		document.querySelector("#workspace-description").textContent = pageDefinitions[workspace.id]?.description || "";
+		switch (route.type) {
+			case "workspace": return loadWorkspace(workspace.id);
+			case "records": return renderRecordsView(route.doctype);
+			case "record": return renderRecordView(route.doctype, route.name);
+			case "doctype": return renderDocTypeView(route.doctype);
+			case "discussion": return renderDiscussionForm(route.doctype, route.name);
+			case "report": return renderReportView(route.reportName);
+			case "chart": return renderSavedChartView(route.name);
+			case "profile": return renderProfile();
+			case "cardRows": return openCardDrilldown({ dataset: { cardName: route.cardName } });
+			case "chartRows": return openChartDrilldown({ dataset: {
+				chartDoctype: route.doctype, chartField: route.field, chartValue: route.value, chartFilters: route.filters,
+			} });
+			case "editor": {
+				const draft = editorDrafts.get(route.draftKey);
+				if (route.draftKey && !draft) {
+					history.replaceState(null, "");
+					return renderRecordsView(route.doctype);
+				}
+				return renderDocumentEditor(route.doctype, route.name, draft, route.draftKey);
+			}
+			default: return loadWorkspace(workspace.id);
+		}
 	};
 
 	const captureWorkspaceControls = () => [...content.querySelectorAll("input, select, textarea")].map((control) => ({
@@ -2689,8 +2797,13 @@
 		});
 		window.addEventListener("focus", refreshStaleView);
 		setupGlobalSearch();
-
-		await loadWorkspace("overview");
+		window.addEventListener("popstate", (event) => {
+			restorePortalRoute(event.state?.smartbuy);
+		});
+		window.addEventListener("pageshow", (event) => {
+			if (event.persisted) location.reload();
+		});
+		await restorePortalRoute(history.state?.smartbuy);
 		if (roleLoadError) {
 			showAlert(roleLoadError, {
 				label: "Retry",

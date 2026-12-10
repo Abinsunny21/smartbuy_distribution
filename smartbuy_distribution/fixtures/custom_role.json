@@ -1,0 +1,25 @@
+[
+ {
+  "docstatus": 0,
+  "doctype": "Custom Role",
+  "modified": "2026-12-08 22:07:59.376576",
+  "name": "u0ausrkv5g",
+  "page": null,
+  "ref_doctype": "Sales Invoice",
+  "report": "SmartBuy Monthly Sales Commission",
+  "roles": [
+   {
+    "parent": "u0ausrkv5g",
+    "parentfield": "roles",
+    "parenttype": "Custom Role",
+    "role": "Management"
+   },
+   {
+    "parent": "u0ausrkv5g",
+    "parentfield": "roles",
+    "parenttype": "Custom Role",
+    "role": "Sales Manager"
+   }
+  ]
+ }
+]

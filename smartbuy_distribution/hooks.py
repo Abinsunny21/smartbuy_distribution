@@ -251,18 +251,105 @@ doc_events = {
 # List of apps whose translatable strings should be excluded from this app's translations.
 # ignore_translatable_strings_from = []
 
+# Scope exports to assessment configuration on the SmartBuy site.
 fixtures = [
     {
-    "dt": "Custom Field",
-    "filters": [
-        [
-            "name",
-            "in",
-            [
-                "Lead-custom_customer_category",
-                "Opportunity-custom_next_followup_date",
-            ],
-        ]
-    ],
-},
+        "dt": "Role",
+        "filters": [['name', 'in', ['Management']]],
+    },
+    {
+        "dt": "Customer Group",
+        "filters": [['name', 'in', ['Corporate Customer', 'Institutional Customer', 'Retail Customer', 'Wholesale Dealer']]],
+    },
+    {
+        "dt": "Supplier Group",
+        "filters": [['name', 'in', ['Computer and Accessories Suppliers', 'Electronic Suppliers', 'Home Appliance Suppliers',
+                       'Office Equipment Suppliers']]],
+    },
+    {
+        "dt": "Item Group",
+        "filters": [['name', 'in', ['Electronics', 'Home Appliances', 'Office Equipments']]],
+    },
+    {
+        "dt": "Lead Source",
+        "filters": [['name', 'in', ['Direct Sales', 'Email', 'Existing Customer', 'Marketing Campaigns', 'Social Media',
+                       'Telephone', 'Website']]],
+    },
+    {
+        "dt": "Opportunity Lost Reason",
+        "filters": [['name', 'in', ['Compitetor selected', 'Delivery lead time too long', 'Payment terms not accepted',
+                       'Price is to High', 'Product specifications mismatch', 'Requirement cancelled']]],
+    },
+    {
+        "dt": "Price List",
+        "filters": [['name', 'in', ['Wholesale Selling']]],
+    },
+    {
+        "dt": "Payment Term",
+        "filters": [['name', 'in', ['Net 30']]],
+    },
+    {
+        "dt": "Payment Terms Template",
+        "filters": [['name', 'in', ['SmartBuy Net 30']]],
+    },
+    {
+        "dt": "Pricing Rule",
+        "filters": [['name', 'in', ['PRLE-0001']]],
+    },
+    {
+        "dt": "Custom Field",
+        "filters": [['name', 'in', ['Lead-custom_customer_category', 'Opportunity-custom_next_followup_date',
+                       'Purchase Order-workflow_state', 'Quotation-workflow_state',
+                       'Supplier Quotation-custom_review_completed']]],
+    },
+    {
+        "dt": "Property Setter",
+        "filters": [['name', 'in', ['Lead-main-field_order', 'Opportunity-main-field_order',
+                       'Supplier Quotation-main-field_order']]],
+    },
+    {
+        "dt": "Workflow",
+        "filters": [['name', 'in', ['SmartBuy Purchase Order Approval', 'SmartBuy Quotation Approval']]],
+    },
+    {
+        "dt": "Workflow State",
+        "filters": [['name', 'in', ['Approved', 'Draft', 'Pending Executive Approval', 'Pending Management Approval',
+                       'Pending Purchase Manager Approval', 'Pending Sales Manager Approval',
+                       'Returned for Correction']]],
+    },
+    {
+        "dt": "Workflow Action Master",
+        "filters": [['name', 'in', ['Approve', 'Return for Correction', 'Revise', 'Send for Executive Approval',
+                       'Send to Management', 'Send to Purchase Manager', 'Send to Sales Manager']]],
+    },
+    {
+        "dt": "Assignment Rule",
+        "filters": [['name', 'in', ['SmartBuy Direct Sales Assignment', 'SmartBuy Lead Assignment']]],
+    },
+    {
+        "dt": "Number Card",
+        "filters": [['name', 'in', ['SmartBuy Purchase Orders Pending Approval', 'SmartBuy Quotations Pending Approval',
+                       'SmartBuy Supplier Quotations Pending Review', 'SmartBuy Total Leads',
+                       'SmartBuy Total Quotations', 'SmartBuy Total Sales Orders', 'SmartBuy Total Suppliers']]],
+    },
+    {
+        "dt": "Dashboard Chart",
+        "filters": [['name', 'in', ['SmartBuy Opportunities by Status']]],
+    },
+    {
+        "dt": "Dashboard",
+        "filters": [['name', 'in', ['SmartBuy Overview']]],
+    },
+    {
+        "dt": "Report",
+        "filters": [['name', 'in', ['SmartBuy Pending Opportunity Follow-ups.']]],
+    },
+    {
+        "dt": "Custom Role",
+        "filters": [['report', '=', 'SmartBuy Monthly Sales Commission']],
+    },
+    {
+        "dt": "Custom DocPerm",
+        "filters": [['parent', 'in', ['Quotation', 'Purchase Order', 'Sales Invoice', 'Report', 'Address']]],
+    },
 ]

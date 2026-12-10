@@ -1,0 +1,28 @@
+[
+ {
+  "allocate_payment_based_on_payment_terms": 0,
+  "docstatus": 0,
+  "doctype": "Payment Terms Template",
+  "modified": "2026-12-08 16:08:33.074239",
+  "name": "SmartBuy Net 30",
+  "template_name": "SmartBuy Net 30",
+  "terms": [
+   {
+    "credit_days": 30,
+    "credit_months": 0,
+    "description": null,
+    "discount": 0.0,
+    "discount_type": "Percentage",
+    "discount_validity": 0,
+    "discount_validity_based_on": "Day(s) after invoice date",
+    "due_date_based_on": "Day(s) after invoice date",
+    "invoice_portion": 100.0,
+    "mode_of_payment": null,
+    "parent": "SmartBuy Net 30",
+    "parentfield": "terms",
+    "parenttype": "Payment Terms Template",
+    "payment_term": "Net 30"
+   }
+  ]
+ }
+]

@@ -1,0 +1,51 @@
+[
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-07 19:33:49.915171",
+  "name": "Return for Correction",
+  "workflow_action_name": "Return for Correction"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-07 19:36:14.568537",
+  "name": "Revise",
+  "workflow_action_name": "Revise"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-07 19:40:54.079556",
+  "name": "Send to Management",
+  "workflow_action_name": "Send to Management"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-07 20:25:08.309905",
+  "name": "Send for Executive Approval",
+  "workflow_action_name": "Send for Executive Approval"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-08 10:21:29.276659",
+  "name": "Send to Purchase Manager",
+  "workflow_action_name": "Send to Purchase Manager"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-07 19:46:01.367596",
+  "name": "Send to Sales Manager",
+  "workflow_action_name": "Send to Sales Manager"
+ },
+ {
+  "docstatus": 0,
+  "doctype": "Workflow Action Master",
+  "modified": "2026-12-07 13:10:17.995059",
+  "name": "Approve",
+  "workflow_action_name": "Approve"
+ }
+]
