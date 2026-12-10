@@ -637,9 +637,9 @@
 			const isLink = ["Link", "Dynamic Link"].includes(field.fieldtype);
 			const suggestionId = `link-options-${fieldName}-${childIndex ?? "parent"}`;
 			const linkQuery = isLink
-				&& parentDoctype === "Quotation"
 				&& childIndex !== null
 				&& field.fieldtype === "Link"
+				&& field.fieldname === "uom"
 				&& field.options === "UOM"
 				? "erpnext.controllers.queries.get_item_uom_query"
 				: "";
@@ -714,7 +714,7 @@
 								&& !childField.read_only
 								&& (doc.docstatus !== 1 || childField.allow_on_submit)
 								&& fieldPermission(meta, childField, "write", doc);
-							return renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options]);
+							return renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options], false, doc.doctype);
 						}).join("")}</div>
 						${canEditRows ? `<button class="table-action" type="button" data-remove-child="${escapeHtml(field.fieldname)}" data-child-index="${index}">Remove row</button>` : ""}
 					</fieldset>`).join("");
@@ -794,12 +794,13 @@
 			list.hidden = !expanded;
 			input.setAttribute("aria-expanded", String(expanded));
 			if (!expanded) input.removeAttribute("aria-activedescendant");
+			else input.positionSuggestionList?.();
 		};
 		const selectOption = (input, option) => {
 			input.value = option.dataset.linkValue;
 			input.lookupSequence = (input.lookupSequence || 0) + 1;
 			input.skipNextLookup = true;
-			setExpanded(input, input.closest(".portal-link-control").querySelector(".portal-link-suggestions"), false);
+			setExpanded(input, input.suggestionList, false);
 			input.dispatchEvent(new Event("input", { bubbles: true }));
 			input.dispatchEvent(new Event("change", { bubbles: true }));
 			input.focus();
@@ -808,7 +809,7 @@
 			clearTimeout(input.lookupTimer);
 			const sequence = (input.lookupSequence || 0) + 1;
 			input.lookupSequence = sequence;
-			const list = input.closest(".portal-link-control")?.querySelector(".portal-link-suggestions");
+			const list = input.suggestionList || input.closest(".portal-link-control")?.querySelector(".portal-link-suggestions");
 			const doctype = input.dataset.linkDoctype;
 			const queryMethod = input.dataset.linkQuery;
 			const queryRow = queryMethod ? getRowDoc(input) : null;
@@ -853,13 +854,39 @@
 		};
 		form.querySelectorAll("[data-link-suggestion-id]").forEach((input) => {
 			const list = input.closest(".portal-link-control").querySelector(".portal-link-suggestions");
+			input.suggestionList = list;
+			const positionList = () => {
+				if (list.hidden || !input.isConnected) return;
+				const rect = input.getBoundingClientRect();
+				list.style.left = `${Math.max(8, rect.left)}px`;
+				list.style.width = `${rect.width}px`;
+				list.style.top = `${rect.bottom + 4}px`;
+				if (rect.bottom + Math.min(260, list.scrollHeight || 260) + 8 > window.innerHeight && rect.top > list.offsetHeight) {
+					list.style.top = `${Math.max(8, rect.top - list.offsetHeight - 4)}px`;
+				}
+			};
+			input.positionSuggestionList = positionList;
+			list.addEventListener("click", (event) => {
+				const option = event.target.closest("[data-link-option]");
+				if (option) selectOption(input, option);
+			});
 			list.addEventListener("mousedown", (event) => event.preventDefault());
-			input.addEventListener("focus", () => loadOptions(input, ""));
+			input.addEventListener("focus", () => {
+				input.lastSuggestionFocusAt = Date.now();
+				positionList();
+				loadOptions(input, "");
+			});
+			input.addEventListener("click", () => {
+				if (list.hidden && Date.now() - (input.lastSuggestionFocusAt || 0) > 120) {
+					loadOptions(input, input.value.trim());
+				}
+			});
 			input.addEventListener("input", () => {
 				if (input.skipNextLookup) {
 					input.skipNextLookup = false;
 					return;
 				}
+				positionList();
 				loadOptions(input);
 			});
 			input.addEventListener("keydown", (event) => {
@@ -885,12 +912,8 @@
 			input.addEventListener("blur", () => {
 				window.setTimeout(() => setExpanded(input, list, false), 120);
 			});
-		});
-		form.addEventListener("click", (event) => {
-			const option = event.target.closest("[data-link-option]");
-			if (!option) return;
-			const input = form.querySelector(`[data-link-suggestion-id="${option.closest(".portal-link-suggestions").id}"]`);
-			if (input) selectOption(input, option);
+			window.addEventListener("resize", positionList);
+			document.addEventListener("scroll", positionList, true);
 		});
 		form.addEventListener("change", (event) => {
 			const source = event.target;
@@ -904,7 +927,7 @@
 				const filterDependsOn = input.dataset.linkFilters.includes(`doc.${parentField}`)
 					|| input.dataset.linkFilters.includes(`parent.${parentField}`);
 				if (!isDynamicParent && !isQueryParent && !filterDependsOn) return;
-				const list = input.closest(".portal-link-control").querySelector(".portal-link-suggestions");
+				const list = input.suggestionList;
 				clearTimeout(input.lookupTimer);
 				input.lookupSequence = (input.lookupSequence || 0) + 1;
 				list.replaceChildren();
@@ -928,16 +951,113 @@
 		});
 	};
 
-	const loadQuotationUomChoices = async (itemCode, query = "", pageLength = 50) => {
+	const loadItemUomChoices = async (itemCode, referenceDoctype, query = "", pageLength = 50) => {
 		const rows = await call("frappe.desk.search.search_link", {
 			doctype: "UOM",
 			txt: query,
 			query: "erpnext.controllers.queries.get_item_uom_query",
 			filters: { item_code: itemCode },
 			page_length: pageLength,
-			reference_doctype: "Quotation",
+			reference_doctype: referenceDoctype,
 		});
 		return new Set((rows || []).map((row) => row.value).filter(Boolean));
+	};
+
+	const loadDocumentItemDetails = async (form, doc, row, rowIndex, childMeta, changedField = "item_code") => {
+			if (!row?.item_code || !doc.company || !childMeta || ![...form.querySelectorAll(`[data-child-field="item_code"][data-child-index="${rowIndex}"]`)].length) return;
+		const sequence = (pricingRequestSequence.get(row) || 0) + 1;
+		pricingRequestSequence.set(row, sequence);
+		const context = JSON.stringify([doc.doctype, row.item_code, row.qty, row.uom, row.warehouse,
+			doc.company, doc.customer, doc.supplier, doc.party_name, doc.transaction_date, doc.posting_date,
+			doc.bill_date, doc.selling_price_list, doc.buying_price_list, doc.currency]);
+		const current = () => pricingRequestSequence.get(row) === sequence
+			&& form.isConnected && doc.items?.[rowIndex] === row
+			&& JSON.stringify([doc.doctype, row.item_code, row.qty, row.uom, row.warehouse,
+				doc.company, doc.customer, doc.supplier, doc.party_name, doc.transaction_date, doc.posting_date,
+				doc.bill_date, doc.selling_price_list, doc.buying_price_list, doc.currency]) === context;
+		try {
+			const validUoms = await loadItemUomChoices(row.item_code, doc.doctype);
+			if (!current()) return;
+			let uom = row.uom && validUoms.has(row.uom) ? row.uom : "";
+			const args = {
+				doctype: doc.doctype,
+				parenttype: doc.doctype,
+				item_code: row.item_code,
+				company: doc.company,
+				customer: doc.customer
+					|| (doc.doctype === "Quotation" && doc.quotation_to === "Customer" ? doc.party_name : undefined)
+					|| (doc.doctype === "Opportunity" && doc.opportunity_from === "Customer" ? doc.party_name : undefined),
+				supplier: doc.supplier,
+				transaction_date: doc.transaction_date || doc.posting_date,
+				bill_date: doc.bill_date,
+				price_list: doc.selling_price_list || doc.buying_price_list,
+				selling_price_list: doc.selling_price_list,
+				buying_price_list: doc.buying_price_list,
+				price_list_currency: doc.price_list_currency,
+				plc_conversion_rate: doc.plc_conversion_rate || 1,
+				currency: doc.currency,
+				conversion_rate: doc.conversion_rate || 1,
+				qty: row.qty || 1,
+				uom,
+				conversion_factor: changedField === "item_code" ? undefined : row.conversion_factor,
+				warehouse: row.warehouse,
+				set_warehouse: doc.set_warehouse,
+				ignore_pricing_rule: doc.ignore_pricing_rule || 0,
+				material_request_type: doc.material_request_type,
+				is_subcontracted: doc.is_subcontracted || 0,
+				child_doctype: childMeta.name,
+				child_docname: row.name,
+			};
+			const details = await call("erpnext.stock.get_item_details.get_item_details", {
+				args,
+				doc: { ...doc, items: (doc.items || []).map((item) => ({ ...item })) },
+				overwrite_warehouse: changedField === "item_code",
+			});
+			if (!current()) return;
+			if (!uom || !validUoms.has(uom)) {
+				const defaultUom = details.uom || details.stock_uom || "";
+				uom = validUoms.has(defaultUom) ? defaultUom : "";
+			}
+			const tableName = [...form.querySelectorAll(".portal-child-table")].find((table) => doc[table.dataset.childTable]?.[rowIndex] === row)?.dataset.childTable;
+			if (!tableName) return;
+			const allowedFields = new Set([...form.querySelectorAll(`[data-field-row-index="${rowIndex}"]`)]
+				.map((field) => field.dataset.fieldDisplay));
+			Object.entries(details || {}).forEach(([fieldname, value]) => {
+				if (allowedFields.has(fieldname) && value !== undefined && fieldname !== "uom") row[fieldname] = value;
+			});
+			if (form.querySelector(`[data-child-field="uom"][data-child-index="${rowIndex}"]`)) row.uom = uom;
+			syncDisplayedFields(form, doc, tableName, rowIndex);
+		} catch (error) {
+			if (current()) {
+				const feedback = form.querySelector(".form-feedback");
+				if (feedback) feedback.textContent = `Item details lookup failed. Your current row values were kept. ${errorMessage(error)}`;
+			}
+		}
+	};
+
+	const loadDocumentTaxTemplate = async (form, doc, meta, docs, templateField, draftKey) => {
+		const templateName = doc[templateField.fieldname];
+		const taxTable = (meta.fields || []).find((field) => field.fieldtype === "Table" && field.fieldname === "taxes");
+		if (!taxTable) return;
+		const taxRows = docs.find((candidate) => candidate.name === taxTable.options);
+		if (!taxRows) return;
+		const sequence = (form.taxTemplateSequence || 0) + 1;
+		form.taxTemplateSequence = sequence;
+		const context = JSON.stringify([doc.doctype, doc.company, templateName]);
+		try {
+			const rows = templateName ? await call("erpnext.controllers.accounts_controller.get_taxes_and_charges", {
+				master_doctype: templateField.options,
+				master_name: templateName,
+			}) : [];
+			if (form.taxTemplateSequence !== sequence || !form.isConnected
+				|| JSON.stringify([doc.doctype, doc.company, doc[templateField.fieldname]]) !== context) return;
+			doc[taxTable.fieldname] = (rows || []).map((row) => ({ ...row, doctype: taxRows.name }));
+			await renderDocumentEditor(doc.doctype, doc.name || "", doc, draftKey);
+		} catch (error) {
+			if (form.taxTemplateSequence !== sequence || !form.isConnected) return;
+			const feedback = form.querySelector("#document-form-feedback");
+			if (feedback) feedback.textContent = `Tax template lookup failed. Your current tax rows were kept. ${errorMessage(error)}`;
+		}
 	};
 
 	const loadQuotationItemDetails = async (form, doc, rowIndex, partyDetails, parentRequestIsCurrent = () => true) => {
@@ -980,11 +1100,11 @@
 		try {
 			if (!partyDetails) throw new Error("Customer pricing context is unavailable. Change the customer or retry.");
 			if (!isCurrentRequest(parentRequestIsCurrent)) return;
-			const availableUoms = await loadQuotationUomChoices(row.item_code);
+			const availableUoms = await loadItemUomChoices(row.item_code, doc.doctype);
 			if (!isCurrentRequest(parentRequestIsCurrent)) return;
 			let selectedUom = row.uom && availableUoms.has(row.uom) ? row.uom : "";
 			if (row.uom && !selectedUom) {
-				const matchingUoms = await loadQuotationUomChoices(row.item_code, row.uom);
+				const matchingUoms = await loadItemUomChoices(row.item_code, doc.doctype, row.uom);
 				if (!isCurrentRequest(parentRequestIsCurrent)) return;
 				if (matchingUoms.has(row.uom)) selectedUom = row.uom;
 			}
@@ -1004,7 +1124,7 @@
 				args: {
 					doctype: "Quotation",
 					company: doc.company,
-					customer: doc.party_name,
+					customer: doc.quotation_to === "Customer" ? doc.party_name : undefined,
 					quotation_to: doc.quotation_to || "Customer",
 					item_code: row.item_code,
 					qty: quantity,
@@ -1042,7 +1162,7 @@
 			itemFields.filter((field) => field !== "uom").forEach((field) => {
 				if (priceDetails[field] !== undefined) row[field] = priceDetails[field];
 			});
-			row.uom = selectedUom || priceDetails.uom || priceDetails.stock_uom || row.stock_uom || "";
+			row.uom = selectedUom || [priceDetails.uom, priceDetails.stock_uom, row.stock_uom].find((uom) => availableUoms.has(uom)) || "";
 			row.qty = quantity;
 			row.price_list_rate = Number(priceDetails.price_list_rate ?? row.price_list_rate ?? 0);
 			[
@@ -1169,7 +1289,10 @@
 			if (!isCurrentView(sequence)) return;
 			if (isNew) {
 				doc.owner ||= userName;
+				const titleField = meta.title_field;
+				if (titleField && (doc[titleField] === undefined || doc[titleField] === null)) doc[titleField] = "";
 				for (const field of meta.fields || []) {
+					if (field.fieldname === titleField) continue;
 					if (doc[field.fieldname] !== undefined || field.default === undefined || field.default === null || field.default === "") continue;
 					if (field.default === "__user") doc[field.fieldname] = userName;
 					else if (field.default === "Today" || field.default === "__today") doc[field.fieldname] = getToday();
@@ -1212,9 +1335,37 @@
 			});
 			form.addEventListener("change", (event) => {
 				if (event.target.matches("[data-editor-field], [data-child-field]")) syncEditorValue(event.target, doc);
+				const changedField = event.target.dataset.editorField;
+				if (changedField) {
+					const templateField = (meta.fields || []).find((field) => field.fieldname === changedField
+						&& field.fieldname === "taxes_and_charges" && field.fieldtype === "Link"
+						&& ["Sales Taxes and Charges Template", "Purchase Taxes and Charges Template"].includes(field.options));
+					if (templateField) loadDocumentTaxTemplate(form, doc, meta, docs, templateField, draftKey);
+				}
+				const pricingContextFields = ["company", "customer", "supplier", "party_name", "transaction_date", "posting_date", "bill_date", "selling_price_list", "buying_price_list", "currency", "set_warehouse"];
+				const changedContextField = event.target.dataset.editorField;
+				if (doctype !== "Quotation" && changedContextField && pricingContextFields.includes(changedContextField)
+					&& (meta.fields || []).some((field) => field.fieldtype === "Table" && field.fieldname === "items")) {
+					const itemsField = meta.fields.find((field) => field.fieldtype === "Table" && field.fieldname === "items");
+					const itemsMeta = docs.find((candidate) => candidate.name === itemsField?.options);
+					if ((itemsMeta?.fields || []).some((field) => field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item")) {
+						(doc.items || []).forEach((row, index) => loadDocumentItemDetails(form, doc, row, index, itemsMeta, changedContextField));
+					}
+				}
+				if (event.target.dataset.childField) {
+					const tableName = event.target.closest(".portal-child-table")?.dataset.childTable;
+					const tableField = (meta.fields || []).find((field) => field.fieldtype === "Table" && field.fieldname === tableName);
+					const childMeta = docs.find((candidate) => candidate.name === tableField?.options);
+					const hasItemCode = (childMeta?.fields || []).some((field) => field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item");
+					if (hasItemCode && ["item_code", "qty", "uom", "conversion_factor", "warehouse"].includes(event.target.dataset.childField)
+						&& doctype !== "Quotation") {
+						const row = doc[tableName]?.[Number(event.target.dataset.childIndex)];
+						if (row) loadDocumentItemDetails(form, doc, row, Number(event.target.dataset.childIndex), childMeta, event.target.dataset.childField);
+					}
+				}
 				if (doctype !== "Quotation") return;
-				if (["item_code", "qty", "uom", "conversion_factor"].includes(event.target.dataset.childField)
-					|| ["quotation_to", "party_name", "company", "transaction_date", "selling_price_list", "price_list_currency", "currency"].includes(event.target.dataset.editorField)) {
+				if (["item_code", "qty", "uom", "conversion_factor", "warehouse"].includes(event.target.dataset.childField)
+					|| ["quotation_to", "party_name", "company", "transaction_date", "selling_price_list", "price_list_currency", "currency", "set_warehouse"].includes(event.target.dataset.editorField)) {
 					refreshQuotationItems(form, doc, {
 						resetPriceList: event.target.dataset.editorField === "party_name",
 					});

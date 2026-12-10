@@ -1177,11 +1177,8 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 }
 
 .portal-link-suggestions:not([hidden]) {
-	position: absolute;
-	z-index: 20;
-	top: calc(100% + 4px);
-	right: 0;
-	left: 0;
+	position: fixed;
+	z-index: 1000;
 	max-height: 260px;
 	overflow-y: auto;
 	padding: 4px;
