@@ -278,6 +278,14 @@
 		return result?.has_permission === true;
 	};
 
+	const canEditWorkflowDocument = (doctype, name, hasWritePermission) => {
+		if (!hasWritePermission) return false;
+		if (!name || !["Quotation", "Purchase Order"].includes(doctype)) return true;
+		// Frappe's transitions API does not expose the current state's allow_edit role.
+		// Fail closed for existing workflow documents rather than showing a Desk-locked Edit action.
+		return false;
+	};
+
 	const permissionDenied = () => Object.assign(
 		new Error("You don’t have permission to access this item."),
 		{ status: 403 },
@@ -430,6 +438,29 @@
 		return message.length > 240 ? `${message.slice(0, 237)}…` : message;
 	};
 
+	const lookupErrorMessage = (error, dependency) => {
+		if (!permissionError(error)) return errorMessage(error);
+		const source = error?.responseJSON?._server_messages
+			?? error?.responseJSON?.message
+			?? error?.responseJSON?.exc_type
+			?? error?.responseJSON?.exception
+			?? error?.message;
+		const readable = (value) => {
+			if (Array.isArray(value)) return value.map(readable).filter(Boolean).join(" ");
+			if (value && typeof value === "object") return readable(value.message ?? value._server_messages ?? value.exc_type);
+			if (typeof value !== "string") return "";
+			const text = value.trim();
+			if (!text) return "";
+			try {
+				const parsed = JSON.parse(text);
+				if (parsed !== value) return readable(parsed);
+			} catch {}
+			return text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+		};
+		const serverMessage = readable(source);
+		return `${serverMessage ? `Server: ${serverMessage.slice(0, 180)}. ` : ""}Required existing permission: ${dependency}.`;
+	};
+
 	const emptyState = (title, message) => `
 		<div class="empty-state"><strong>${escapeHtml(title)}</strong>${escapeHtml(message)}</div>`;
 
@@ -441,7 +472,6 @@
 
 	const buildTable = (doctype, rows, columns) => {
 		if (!rows.length) return emptyState("No matching records", "There are no records visible in this view under your current permissions.");
-		const workflowEnabled = ["Quotation", "Purchase Order"].includes(doctype);
 		const headings = columns.map((field) => `<th scope="col" class="${isNumericColumn(field, 0) ? "numeric-cell" : ""}">${escapeHtml(formatLabel(field))}</th>`).join("");
 		const body = rows.map((row) => {
 			const cells = columns.map((field) => {
@@ -466,7 +496,6 @@
 			return `<tr>${cells}<td>
 				<button class="table-action" type="button" aria-label="View ${escapeHtml(doctype)} ${name}" data-record-doctype="${escapeHtml(doctype)}" data-record-name="${name}">View</button>
 				${reportAction}${chartAction}${metricAction}
-				${workflowEnabled ? `<button class="table-action" type="button" data-workflow-doctype="${escapeHtml(doctype)}" data-workflow-name="${name}">Workflow actions</button>` : ""}
 			</td></tr>`;
 		}).join("");
 		return `<div class="data-table-wrap"><table class="data-table">
@@ -483,6 +512,22 @@
 		limit_start: limitStart,
 		limit_page_length: pageLength,
 	});
+
+	const buildRfqListFilters = (values, permittedFields) => {
+		const allowed = new Set(permittedFields);
+		const filters = [];
+		for (const fieldname of ["status", "vendor", "company"]) {
+			if (allowed.has(fieldname) && values[fieldname]) {
+				filters.push(["Request for Quotation", fieldname, "=", values[fieldname]]);
+			}
+		}
+		for (const fieldname of ["transaction_date", "schedule_date"]) {
+			if (!allowed.has(fieldname)) continue;
+			if (values[`${fieldname}_from`]) filters.push(["Request for Quotation", fieldname, ">=", values[`${fieldname}_from`]]);
+			if (values[`${fieldname}_to`]) filters.push(["Request for Quotation", fieldname, "<=", values[`${fieldname}_to`]]);
+		}
+		return filters;
+	};
 
 	const section = (title, description, body, action = "") => `
 		<section class="section-card">
@@ -582,7 +627,7 @@
 		return allowed.includes("name") ? allowed : ["name", ...allowed];
 	};
 
-	const renderFieldControl = (field, value, editable, childIndex = null, dynamicLinkDoctype = "", forceRequired = false, parentDoctype = "") => {
+	const renderFieldControl = (field, value, editable, childIndex = null, dynamicLinkDoctype = "", forceRequired = false, parentDoctype = "", tableName = "") => {
 		const fieldName = escapeHtml(field.fieldname);
 		const editKey = !editable
 			? ""
@@ -635,7 +680,7 @@
 				: ["Int", "Float", "Currency", "Percent", "Duration"].includes(field.fieldtype) ? 'step="any"' : "";
 			const linkDoctype = field.fieldtype === "Dynamic Link" ? dynamicLinkDoctype : field.options;
 			const isLink = ["Link", "Dynamic Link"].includes(field.fieldtype);
-			const suggestionId = `link-options-${fieldName}-${childIndex ?? "parent"}`;
+			const suggestionId = `link-options-${tableName || parentDoctype}-${fieldName}-${childIndex ?? "parent"}`;
 			const linkQuery = isLink
 				&& childIndex !== null
 				&& field.fieldtype === "Link"
@@ -680,28 +725,30 @@
 					&& fieldPermission(meta, childField, "read", doc)
 					&& !["Table", "Button", "HTML", "Attach", "Attach Image", "Signature", "Password"].includes(childField.fieldtype));
 				if (!rowFields.length) continue;
-				if (doc.doctype === "Quotation" && field.fieldname === "items") {
-					const quotationFields = ["item_code", "item_name", "description", "qty", "uom", "rate", "amount"]
-						.map((fieldname) => rowFields.find((candidate) => candidate.fieldname === fieldname))
-						.filter(Boolean);
-					const quotationRows = rows.map((row, index) => `
-						<tr><td>${index + 1}</td>${quotationFields.map((childField) => {
+				const itemCodeField = rowFields.find((candidate) => candidate.fieldname === "item_code"
+					&& candidate.fieldtype === "Link" && candidate.options === "Item");
+				if (itemCodeField) {
+					const preferredColumns = ["item_code", "item_name", "description", "qty", "uom", "conversion_factor", "warehouse", "rate", "amount"];
+					const itemFields = preferredColumns.map((fieldname) => rowFields.find((candidate) => candidate.fieldname === fieldname)).filter(Boolean);
+					const selectedFields = [...new Set([...itemFields, ...rowFields.filter((candidate) => candidate.in_list_view)])];
+					const gridRows = rows.map((row, index) => `
+						<tr><td>${index + 1}</td>${selectedFields.map((childField) => {
 							const allowed = canEditRows
 								&& !childField.read_only
 								&& (doc.docstatus !== 1 || childField.allow_on_submit)
 								&& fieldPermission(meta, childField, "write", doc);
-							return `<td>${renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options], false, doc.doctype)}</td>`;
+							return `<td>${renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options], false, doc.doctype, field.fieldname)}</td>`;
 						}).join("")}<td>${canEditRows
 							? `<button class="table-action" type="button" data-remove-child="${escapeHtml(field.fieldname)}" data-child-index="${index}">Remove Row</button>`
 							: ""}</td></tr>`).join("");
-					controls.push(`<section class="portal-child-table portal-quotation-items" data-child-table="${escapeHtml(field.fieldname)}">
+					controls.push(`<section class="portal-child-table portal-item-grid" data-child-table="${escapeHtml(field.fieldname)}">
 						<div class="section-heading"><h3>${escapeHtml(field.label || field.options)}</h3>
 							${canEditRows ? `<button class="button button-light" type="button" data-add-child="${escapeHtml(field.fieldname)}">Add Row</button>` : ""}
 						</div>
 						${rows.length
 							? `<div class="data-table-wrap"><table class="data-table quotation-items-table"><thead><tr>
-								<th scope="col">#</th>${quotationFields.map((childField) => `<th scope="col">${escapeHtml(childField.label || formatLabel(childField.fieldname))}</th>`).join("")}
-								<th scope="col">Actions</th></tr></thead><tbody>${quotationRows}</tbody></table></div>`
+								<th scope="col">#</th>${selectedFields.map((childField) => `<th scope="col">${escapeHtml(childField.label || formatLabel(childField.fieldname))}</th>`).join("")}
+								<th scope="col">Actions</th></tr></thead><tbody>${gridRows}</tbody></table></div>`
 							: `<p class="empty-state">No items have been added.</p>`}
 					</section>`);
 					continue;
@@ -714,7 +761,7 @@
 								&& !childField.read_only
 								&& (doc.docstatus !== 1 || childField.allow_on_submit)
 								&& fieldPermission(meta, childField, "write", doc);
-							return renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options], false, doc.doctype);
+							return renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options], false, doc.doctype, field.fieldname);
 						}).join("")}</div>
 						${canEditRows ? `<button class="table-action" type="button" data-remove-child="${escapeHtml(field.fieldname)}" data-child-index="${index}">Remove row</button>` : ""}
 					</fieldset>`).join("");
@@ -798,6 +845,7 @@
 		};
 		const selectOption = (input, option) => {
 			input.value = option.dataset.linkValue;
+			if (input.dataset.listFilter) input.dataset.linkSelectedValue = option.dataset.linkValue;
 			input.lookupSequence = (input.lookupSequence || 0) + 1;
 			input.skipNextLookup = true;
 			setExpanded(input, input.suggestionList, false);
@@ -847,7 +895,12 @@
 					if (sequence !== input.lookupSequence || !input.isConnected
 						|| doctype !== input.dataset.linkDoctype || inputValueAtRequest !== input.value.trim()) return;
 					const feedback = form.querySelector(".form-feedback");
-					if (feedback) feedback.textContent = `Link lookup failed. ${errorMessage(error)}`;
+					const denied = doctype === "Item"
+						? lookupErrorMessage(error, "Item Read")
+						: doctype === "UOM"
+							? lookupErrorMessage(error, "UOM Read")
+							: errorMessage(error);
+					if (feedback) feedback.textContent = `Link lookup failed. ${denied}`;
 					setExpanded(input, list, false);
 				}
 			}, 180);
@@ -963,54 +1016,91 @@
 		return new Set((rows || []).map((row) => row.value).filter(Boolean));
 	};
 
-	const loadDocumentItemDetails = async (form, doc, row, rowIndex, childMeta, changedField = "item_code") => {
-			if (!row?.item_code || !doc.company || !childMeta || ![...form.querySelectorAll(`[data-child-field="item_code"][data-child-index="${rowIndex}"]`)].length) return;
+	const loadDocumentItemDetails = async (form, doc, row, tableName, rowIndex, childMeta, parentMeta, changedField = "item_code") => {
+		if (!row?.item_code || !doc.company || !childMeta || !parentMeta
+			|| !form.querySelector(`[data-child-table="${tableName}"] [data-child-field="item_code"][data-child-index="${rowIndex}"]`)) return;
 		const sequence = (pricingRequestSequence.get(row) || 0) + 1;
 		pricingRequestSequence.set(row, sequence);
-		const context = JSON.stringify([doc.doctype, row.item_code, row.qty, row.uom, row.warehouse,
+		const contextValues = () => [doc.doctype, JSON.stringify(row),
 			doc.company, doc.customer, doc.supplier, doc.party_name, doc.transaction_date, doc.posting_date,
-			doc.bill_date, doc.selling_price_list, doc.buying_price_list, doc.currency]);
+			doc.bill_date, doc.selling_price_list, doc.buying_price_list, doc.price_list, doc.price_list_currency,
+			doc.plc_conversion_rate, doc.currency, doc.conversion_rate, doc.set_warehouse, doc.tax_category,
+			doc.ignore_pricing_rule, doc.material_request_type, doc.is_subcontracted, doc.order_type, doc.is_return, doc.is_pos];
+		const context = JSON.stringify(contextValues());
+		const rowSnapshot = { ...row };
 		const current = () => pricingRequestSequence.get(row) === sequence
-			&& form.isConnected && doc.items?.[rowIndex] === row
-			&& JSON.stringify([doc.doctype, row.item_code, row.qty, row.uom, row.warehouse,
-				doc.company, doc.customer, doc.supplier, doc.party_name, doc.transaction_date, doc.posting_date,
-				doc.bill_date, doc.selling_price_list, doc.buying_price_list, doc.currency]) === context;
+			&& form.isConnected && doc[tableName]?.[rowIndex] === row
+			&& JSON.stringify(contextValues()) === context;
+		let lookupStage = "UOM options";
 		try {
 			const validUoms = await loadItemUomChoices(row.item_code, doc.doctype);
 			if (!current()) return;
 			let uom = row.uom && validUoms.has(row.uom) ? row.uom : "";
+			const readableParentValue = (fieldname) => {
+				const field = (parentMeta.fields || []).find((candidate) => candidate.fieldname === fieldname);
+				return field && fieldPermission(parentMeta, field, "read", doc) ? doc[fieldname] : undefined;
+			};
+			const readableRowValue = (fieldname) => {
+				const field = (childMeta.fields || []).find((candidate) => candidate.fieldname === fieldname);
+				return field && fieldPermission(parentMeta, field, "read", doc) ? row[fieldname] : undefined;
+			};
 			const args = {
 				doctype: doc.doctype,
 				parenttype: doc.doctype,
 				item_code: row.item_code,
-				company: doc.company,
-				customer: doc.customer
-					|| (doc.doctype === "Quotation" && doc.quotation_to === "Customer" ? doc.party_name : undefined)
-					|| (doc.doctype === "Opportunity" && doc.opportunity_from === "Customer" ? doc.party_name : undefined),
-				supplier: doc.supplier,
-				transaction_date: doc.transaction_date || doc.posting_date,
-				bill_date: doc.bill_date,
-				price_list: doc.selling_price_list || doc.buying_price_list,
-				selling_price_list: doc.selling_price_list,
-				buying_price_list: doc.buying_price_list,
-				price_list_currency: doc.price_list_currency,
-				plc_conversion_rate: doc.plc_conversion_rate || 1,
-				currency: doc.currency,
-				conversion_rate: doc.conversion_rate || 1,
-				qty: row.qty || 1,
-				uom,
-				conversion_factor: changedField === "item_code" ? undefined : row.conversion_factor,
-				warehouse: row.warehouse,
-				set_warehouse: doc.set_warehouse,
-				ignore_pricing_rule: doc.ignore_pricing_rule || 0,
-				material_request_type: doc.material_request_type,
-				is_subcontracted: doc.is_subcontracted || 0,
+				company: readableParentValue("company"),
+				customer: readableParentValue("customer")
+					|| (doc.doctype === "Quotation" && readableParentValue("quotation_to") === "Customer" ? readableParentValue("party_name") : undefined)
+					|| (doc.doctype === "Opportunity" && readableParentValue("opportunity_from") === "Customer" ? readableParentValue("party_name") : undefined),
+				supplier: readableParentValue("supplier"),
+				transaction_date: readableParentValue("transaction_date") || readableParentValue("posting_date"),
+				posting_date: readableParentValue("posting_date"),
+				bill_date: readableParentValue("bill_date"),
+				price_list: readableParentValue("selling_price_list") || readableParentValue("buying_price_list") || readableParentValue("price_list"),
+				selling_price_list: readableParentValue("selling_price_list"),
+				buying_price_list: readableParentValue("buying_price_list"),
+				price_list_currency: readableParentValue("price_list_currency"),
+				plc_conversion_rate: readableParentValue("plc_conversion_rate") || 1,
+				currency: readableParentValue("currency"),
+				conversion_rate: readableParentValue("conversion_rate") || 1,
+				qty: readableRowValue("qty") ?? 1,
+				uom: readableRowValue("uom") ? uom : undefined,
+				conversion_factor: changedField === "item_code" ? undefined : readableRowValue("conversion_factor"),
+				warehouse: readableRowValue("warehouse"),
+				set_warehouse: readableParentValue("set_warehouse"),
+				stock_qty: readableRowValue("stock_qty"),
+				net_rate: readableRowValue("net_rate") ?? readableRowValue("rate"),
+				base_net_rate: readableRowValue("base_net_rate"),
+				price_list_rate: readableRowValue("price_list_rate"),
+				discount_percentage: readableRowValue("discount_percentage"),
+				discount_amount: readableRowValue("discount_amount"),
+				item_tax_template: readableRowValue("item_tax_template"),
+				ignore_pricing_rule: readableParentValue("ignore_pricing_rule") || 0,
+				material_request_type: readableParentValue("material_request_type"),
+				is_subcontracted: readableParentValue("is_subcontracted") || 0,
+				order_type: readableParentValue("order_type"),
+				is_return: readableParentValue("is_return") || 0,
+				is_pos: readableParentValue("is_pos") || 0,
 				child_doctype: childMeta.name,
-				child_docname: row.name,
+				child_docname: readableRowValue("name"),
 			};
+			const tableRows = (doc[tableName] || []).map((item) => {
+				const readableItem = { ...item };
+				for (const field of childMeta.fields || []) {
+					if (!fieldPermission(parentMeta, field, "read", doc)) delete readableItem[field.fieldname];
+				}
+				return readableItem;
+			});
+			const readableDoc = { doctype: doc.doctype };
+			for (const field of parentMeta.fields || []) {
+				if (fieldPermission(parentMeta, field, "read", doc) && doc[field.fieldname] !== undefined) {
+					readableDoc[field.fieldname] = doc[field.fieldname];
+				}
+			}
+			lookupStage = "ERPNext item details";
 			const details = await call("erpnext.stock.get_item_details.get_item_details", {
 				args,
-				doc: { ...doc, items: (doc.items || []).map((item) => ({ ...item })) },
+				doc: { ...readableDoc, items: tableRows },
 				overwrite_warehouse: changedField === "item_code",
 			});
 			if (!current()) return;
@@ -1018,19 +1108,22 @@
 				const defaultUom = details.uom || details.stock_uom || "";
 				uom = validUoms.has(defaultUom) ? defaultUom : "";
 			}
-			const tableName = [...form.querySelectorAll(".portal-child-table")].find((table) => doc[table.dataset.childTable]?.[rowIndex] === row)?.dataset.childTable;
-			if (!tableName) return;
-			const allowedFields = new Set([...form.querySelectorAll(`[data-field-row-index="${rowIndex}"]`)]
-				.map((field) => field.dataset.fieldDisplay));
+			const readableChildFields = new Set((childMeta.fields || [])
+				.filter((field) => fieldPermission(parentMeta, field, "read", doc))
+				.map((field) => field.fieldname));
 			Object.entries(details || {}).forEach(([fieldname, value]) => {
-				if (allowedFields.has(fieldname) && value !== undefined && fieldname !== "uom") row[fieldname] = value;
+				if (readableChildFields.has(fieldname) && value !== undefined && fieldname !== "uom"
+					&& row[fieldname] === rowSnapshot[fieldname]) row[fieldname] = value;
 			});
-			if (form.querySelector(`[data-child-field="uom"][data-child-index="${rowIndex}"]`)) row.uom = uom;
+			if (readableChildFields.has("uom") && row.uom === rowSnapshot.uom) row.uom = uom;
 			syncDisplayedFields(form, doc, tableName, rowIndex);
 		} catch (error) {
 			if (current()) {
 				const feedback = form.querySelector(".form-feedback");
-				if (feedback) feedback.textContent = `Item details lookup failed. Your current row values were kept. ${errorMessage(error)}`;
+				const denied = lookupStage === "UOM options"
+					? lookupErrorMessage(error, "UOM Read")
+					: lookupErrorMessage(error, "Item Read");
+				if (feedback) feedback.textContent = `${lookupStage} lookup failed. Your current row values were kept. ${denied}`;
 			}
 		}
 	};
@@ -1253,6 +1346,19 @@
 
 	const prepareDocumentPayload = (doc, meta, docs) => {
 		const payload = JSON.parse(JSON.stringify(doc));
+		for (const tableField of (meta.fields || []).filter((field) => field.fieldtype === "Table")) {
+			const childMeta = docs.find((candidate) => candidate.name === tableField.options);
+			const itemTable = (childMeta?.fields || []).some((field) =>
+				field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item");
+			if (!itemTable || !Array.isArray(payload[tableField.fieldname])) continue;
+			for (const row of payload[tableField.fieldname]) {
+				for (const field of childMeta.fields || []) {
+					if (Object.prototype.hasOwnProperty.call(row, field.fieldname) && !fieldPermission(meta, field, "read", doc)) {
+						delete row[field.fieldname];
+					}
+				}
+			}
+		}
 		const removeBlankReadOnlyFields = (record, recordMeta) => {
 			for (const field of recordMeta.fields || []) {
 				if (field.read_only && record[field.fieldname] === "") delete record[field.fieldname];
@@ -1275,7 +1381,9 @@
 		}
 		const sequence = beginView({ type: "editor", doctype, name, draftKey });
 		const isNew = !name;
-		if (!await hasPermission(doctype, isNew ? "create" : "write", name)) {
+		const documentPermission = await hasPermission(doctype, isNew ? "create" : "write", name);
+		const canOpenEditor = isNew || await canEditWorkflowDocument(doctype, name, documentPermission);
+		if (!documentPermission || !canOpenEditor) {
 			if (isCurrentView(sequence)) content.innerHTML = emptyState("Read-only access", `Your current ERPNext permissions do not allow ${isNew ? "creating" : "editing"} ${doctype} records.`);
 			return;
 		}
@@ -1304,10 +1412,19 @@
 					doc.transaction_date ||= getToday();
 					doc.valid_till ||= getFutureDate(30);
 				}
-				const itemsField = (meta.fields || []).find((field) => field.fieldtype === "Table" && field.fieldname === "items");
-				if (itemsField && doctype !== "Quotation" && !doc.items?.length) doc.items = [{ doctype: itemsField.options }];
+				for (const tableField of (meta.fields || []).filter((field) => field.fieldtype === "Table")) {
+					const childMeta = docs.find((candidate) => candidate.name === tableField.options);
+					const hasItemCode = (childMeta?.fields || []).some((field) =>
+						field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item");
+					if (hasItemCode && doctype !== "Quotation" && !doc[tableField.fieldname]?.length) {
+						doc[tableField.fieldname] = [{ doctype: tableField.options }];
+					}
+				}
 			}
-			const canWrite = await hasPermission(doctype, isNew ? "create" : "write", name);
+			const canWritePermission = await hasPermission(doctype, isNew ? "create" : "write", name);
+			const canWrite = isNew
+				? canWritePermission
+				: await canEditWorkflowDocument(doctype, name, canWritePermission);
 			if (!isCurrentView(sequence)) return;
 			const title = isNew ? `New ${doctype}` : `${doctype}: ${name}`;
 			const docstatus = Number(doc.docstatus || 0);
@@ -1342,25 +1459,27 @@
 						&& ["Sales Taxes and Charges Template", "Purchase Taxes and Charges Template"].includes(field.options));
 					if (templateField) loadDocumentTaxTemplate(form, doc, meta, docs, templateField, draftKey);
 				}
-				const pricingContextFields = ["company", "customer", "supplier", "party_name", "transaction_date", "posting_date", "bill_date", "selling_price_list", "buying_price_list", "currency", "set_warehouse"];
+				const pricingContextFields = ["company", "customer", "supplier", "party_name", "transaction_date", "posting_date", "bill_date", "selling_price_list", "buying_price_list", "price_list", "price_list_currency", "plc_conversion_rate", "currency", "conversion_rate", "set_warehouse", "tax_category", "ignore_pricing_rule", "material_request_type", "is_subcontracted"];
 				const changedContextField = event.target.dataset.editorField;
-				if (doctype !== "Quotation" && changedContextField && pricingContextFields.includes(changedContextField)
-					&& (meta.fields || []).some((field) => field.fieldtype === "Table" && field.fieldname === "items")) {
-					const itemsField = meta.fields.find((field) => field.fieldtype === "Table" && field.fieldname === "items");
-					const itemsMeta = docs.find((candidate) => candidate.name === itemsField?.options);
-					if ((itemsMeta?.fields || []).some((field) => field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item")) {
-						(doc.items || []).forEach((row, index) => loadDocumentItemDetails(form, doc, row, index, itemsMeta, changedContextField));
-					}
+				if (changedContextField && pricingContextFields.includes(changedContextField)) {
+					(meta.fields || []).filter((field) => field.fieldtype === "Table").forEach((tableField) => {
+						const childMeta = docs.find((candidate) => candidate.name === tableField.options);
+						const hasItemCode = (childMeta?.fields || []).some((field) => field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item");
+						if (!hasItemCode || (doctype === "Quotation" && tableField.fieldname === "items")) return;
+						(doc[tableField.fieldname] || []).forEach((row, index) => loadDocumentItemDetails(form, doc, row, tableField.fieldname, index, childMeta, meta, changedContextField));
+					});
 				}
 				if (event.target.dataset.childField) {
 					const tableName = event.target.closest(".portal-child-table")?.dataset.childTable;
 					const tableField = (meta.fields || []).find((field) => field.fieldtype === "Table" && field.fieldname === tableName);
 					const childMeta = docs.find((candidate) => candidate.name === tableField?.options);
 					const hasItemCode = (childMeta?.fields || []).some((field) => field.fieldname === "item_code" && field.fieldtype === "Link" && field.options === "Item");
-					if (hasItemCode && ["item_code", "qty", "uom", "conversion_factor", "warehouse"].includes(event.target.dataset.childField)
-						&& doctype !== "Quotation") {
-						const row = doc[tableName]?.[Number(event.target.dataset.childIndex)];
-						if (row) loadDocumentItemDetails(form, doc, row, Number(event.target.dataset.childIndex), childMeta, event.target.dataset.childField);
+					const itemContextFields = ["item_code", "qty", "uom", "conversion_factor", "warehouse", "rate", "discount_percentage", "discount_amount", "price_list_rate"];
+					if (hasItemCode && itemContextFields.includes(event.target.dataset.childField)
+						&& !(doctype === "Quotation" && tableName === "items")) {
+						const rowIndex = Number(event.target.dataset.childIndex);
+						const row = doc[tableName]?.[rowIndex];
+						if (row) loadDocumentItemDetails(form, doc, row, tableName, rowIndex, childMeta, meta, event.target.dataset.childField);
 					}
 				}
 				if (doctype !== "Quotation") return;
@@ -1397,7 +1516,8 @@
 				submit.disabled = true;
 				feedback.textContent = "Saving with ERPNext validation…";
 				try {
-					if (!await hasPermission(doctype, isNew ? "create" : "write", name)) {
+					const stillPermitted = await hasPermission(doctype, isNew ? "create" : "write", name);
+					if (!stillPermitted || (!isNew && !await canEditWorkflowDocument(doctype, name, stillPermitted))) {
 						throw new Error(`Your current ERPNext permissions no longer allow ${isNew ? "creating" : "editing"} this record.`);
 					}
 					const payload = prepareDocumentPayload(doc, meta, docs);
@@ -1508,7 +1628,14 @@
 			return Number(doc.per_received) < 100 || hasRemainingRows(doc, "received_qty");
 		}
 		if (doctype === "Purchase Order" && target === "Purchase Invoice") {
-			return Number(doc.per_billed) < 100 || hasRemainingAmount(doc);
+			// Match ERPNext's Purchase Order form action: invoices are available while
+			// the submitted order is not fully billed. Do not infer billing state from
+			// child rows when the server's authoritative percentage is missing.
+			return doc.per_billed !== undefined
+				&& doc.per_billed !== null
+				&& doc.per_billed !== ""
+				&& Number.isFinite(Number(doc.per_billed))
+				&& Number(doc.per_billed) < 100;
 		}
 		if (doctype === "Purchase Order" && target === "Payment Entry") return Number(doc.per_billed) < 100;
 		if (doctype === "Purchase Receipt" && target === "Purchase Invoice") {
@@ -1529,6 +1656,20 @@
 			return status !== "ordered" && (doc.items || []).length > 0;
 		}
 		return true;
+	};
+
+	const purchaseInvoiceMappingMessage = (doc, eligible, canCreate) => {
+		if (Number(doc.docstatus) !== 1) return "Create Purchase Invoice is available only for a submitted Purchase Order.";
+		const status = String(doc.status || doc.workflow_state || "").toLowerCase();
+		if (["cancelled", "closed", "stopped"].includes(status) || Number(doc.docstatus) === 2) {
+			return "Create Purchase Invoice is unavailable because this Purchase Order is closed or cancelled.";
+		}
+		if (doc.per_billed === undefined || doc.per_billed === null || doc.per_billed === "") {
+			return "Create Purchase Invoice availability could not be confirmed because ERPNext did not return the billed percentage.";
+		}
+		if (!eligible) return "Create Purchase Invoice is unavailable because this Purchase Order is fully billed.";
+		if (!canCreate) return "Create Purchase Invoice is unavailable because your account does not have permission to create Purchase Invoices.";
+		return "";
 	};
 
 	const renderRecordView = async (doctype, name) => {
@@ -1553,7 +1694,8 @@
 				loadMetaBundle(doctype),
 			]);
 			if (!isCurrentView(sequence)) return;
-			const canWrite = await hasPermission(doctype, "write", name);
+			const canWritePermission = await hasPermission(doctype, "write", name);
+			const canWrite = await canEditWorkflowDocument(doctype, name, canWritePermission);
 			if (!isCurrentView(sequence)) return;
 			const primaryContact = await loadPrimaryContactDetails(doc, meta);
 			if (!isCurrentView(sequence)) return;
@@ -1571,6 +1713,7 @@
 			}
 			if (!isCurrentView(sequence)) return;
 			const mappingButtons = [];
+			let purchaseInvoiceAvailabilityMessage = "";
 			const hasSupplierChoices = Array.isArray(doc.suppliers) && doc.suppliers.length > 0;
 			const supplierSelect = doctype === "Request for Quotation" && hasSupplierChoices
 				? `<label class="mapping-supplier-field">Supplier<select data-map-supplier required>
@@ -1581,12 +1724,22 @@
 			for (const [label, target, method] of mappingActions[doctype] || []) {
 				if (!mappingIsEligible(doctype, target, doc)) continue;
 				if (doctype === "Request for Quotation" && target === "Supplier Quotation" && !hasSupplierChoices) continue;
-				if (await hasPermission(target, "create")) {
+				const canCreate = await hasPermission(target, "create");
+				if (!canCreate && doctype === "Purchase Order" && target === "Purchase Invoice") {
+					purchaseInvoiceAvailabilityMessage = purchaseInvoiceMappingMessage(doc, true, false);
+				}
+				if (canCreate) {
 					if (!isCurrentView(sequence)) return;
 					mappingButtons.push(`<button class="button button-light" type="button" data-map-method="${escapeHtml(method)}"
 						data-map-source-doctype="${escapeHtml(doctype)}" data-map-source-name="${escapeHtml(name)}"
 						data-map-target="${escapeHtml(target)}"
 						${doctype === "Request for Quotation" && target === "Supplier Quotation" ? 'data-map-requires-supplier="1"' : ""}>${escapeHtml(label)}</button>`);
+				}
+			}
+			if (doctype === "Purchase Order" && !purchaseInvoiceAvailabilityMessage) {
+				const invoiceAction = mappingActions[doctype].find(([, target]) => target === "Purchase Invoice");
+				if (invoiceAction && !mappingIsEligible(doctype, "Purchase Invoice", doc)) {
+					purchaseInvoiceAvailabilityMessage = purchaseInvoiceMappingMessage(doc, false, false);
 				}
 			}
 			const meetingSupported = ["Customer", "Lead", "Opportunity"].includes(doctype);
@@ -1636,6 +1789,7 @@
 				`Current status: ${recordStatus(doc, meta)}. Server permissions govern every action.`,
 				`<div class="portal-action-toolbar">
 					<button class="button button-light" type="button" data-record-back data-return-workspace="${escapeHtml(currentWorkspace)}">Back</button>${actionButtons}</div>
+					${purchaseInvoiceAvailabilityMessage ? `<p class="form-feedback" role="status">${escapeHtml(purchaseInvoiceAvailabilityMessage)}</p>` : ""}
 					${workflowHtml}
 					${reviewFormHtml}
 					${renderRecordDetails(doc, meta, docs)}
@@ -1940,28 +2094,118 @@
 		}
 	};
 
+	const reportFilterDefault = (filter) => {
+		const value = filter.default ?? "";
+		if (filter.fieldtype === "MultiSelectList") {
+			if (Array.isArray(value)) return value;
+			return value ? [value] : [];
+		}
+		if (filter.fieldtype === "Check") return value === true || value === 1 || ["1", "true", "yes"].includes(String(value).toLowerCase()) ? 1 : 0;
+		return value;
+	};
+
+	const renderReportFilter = (filter, value, linkAvailable) => {
+		const fieldname = escapeHtml(filter.fieldname);
+		const label = escapeHtml(filter.label || formatLabel(filter.fieldname));
+		const required = filter.reqd ? "required" : "";
+		if (["Link", "MultiSelectList"].includes(filter.fieldtype)) {
+			if (!linkAvailable) return "";
+			const suggestionId = `report-link-options-${fieldname}`;
+			const valueAttr = filter.fieldtype === "Link" ? ` value="${escapeHtml(value)}"` : "";
+			const multi = filter.fieldtype === "MultiSelectList";
+			return `<label class="portal-field"><span>${label}${filter.reqd ? " *" : ""}</span>
+				${multi ? `<div class="portal-report-multiselect"><div class="portal-report-selected" data-report-selected="${fieldname}"></div>` : ""}
+				<span class="portal-link-control">
+					<input type="text" data-report-filter="${fieldname}" data-report-link-filter="1" data-report-multiselect="${multi ? "1" : "0"}"
+						data-link-options="${escapeHtml(filter.options || "")}" data-link-suggestion-id="${suggestionId}"
+						${valueAttr} ${required} role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+						aria-expanded="false" aria-controls="${suggestionId}" autocomplete="off">
+					<div id="${suggestionId}" class="portal-link-suggestions" role="listbox" hidden></div>
+				</span>${multi ? "</div>" : ""}</label>`;
+		}
+		if (filter.fieldtype === "Select") {
+			const options = Array.isArray(filter.options)
+				? filter.options.map((option) => typeof option === "object"
+					? { label: option.label ?? option.value ?? "", value: option.value ?? option.label ?? "" }
+					: { label: option, value: option })
+				: String(filter.options || "").split("\n").filter(Boolean).map((option) => ({ label: option, value: option }));
+			const blankOption = options.some((option) => String(option.value) === "") ? "" : `<option value="">Choose…</option>`;
+			return `<label class="portal-field"><span>${label}${filter.reqd ? " *" : ""}</span><select data-report-filter="${fieldname}" ${required}>
+				${blankOption}${options.map((option) => `<option value="${escapeHtml(option.value)}" ${String(value) === String(option.value) ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select></label>`;
+		}
+		if (filter.fieldtype === "Check") {
+			return `<label class="portal-field supplier-review-checkbox"><span>${label}</span><input type="checkbox" data-report-filter="${fieldname}" ${value ? "checked" : ""}></label>`;
+		}
+		const inputType = filter.fieldtype === "Date" ? "date"
+			: filter.fieldtype === "Datetime" ? "datetime-local"
+			: ["Int", "Float", "Currency", "Percent"].includes(filter.fieldtype) ? "number" : "text";
+		const step = ["Int", "Float", "Currency", "Percent"].includes(filter.fieldtype) ? 'step="any"' : "";
+		return `<label class="portal-field"><span>${label}${filter.reqd ? " *" : ""}</span><input data-report-filter="${fieldname}" type="${inputType}"
+			value="${escapeHtml(value)}" ${step} ${required}></label>`;
+	};
+
 	const renderReportView = async (reportName, savedFilters = {}) => {
 		const viewToken = beginView({ type: "report", reportName, filters: savedFilters });
 		content.innerHTML = `<div class="empty-state"><strong>Loading report</strong>Checking report access and saved filters…</div>`;
 		try {
-			await call("frappe.desk.query_report.get_script", { report_name: reportName });
+			const scriptSettings = await call("frappe.desk.query_report.get_script", { report_name: reportName });
 			if (!isCurrentView(viewToken)) return;
 			const reportDoc = await call("frappe.client.get", { doctype: "Report", name: reportName });
 			if (!isCurrentView(viewToken)) return;
-			const filters = analyticsReportFilters[reportName] || reportDoc.filters || [];
-			const filterHtml = filters.map((filter) => {
-				const name = escapeHtml(filter.fieldname);
-				const label = escapeHtml(filter.label || formatLabel(filter.fieldname));
-				const value = savedFilters[filter.fieldname] ?? filter.default ?? "";
-				if (filter.fieldtype === "Select") {
-					const options = Array.isArray(filter.options) ? filter.options : String(filter.options || "").split("\n").filter(Boolean);
-					return `<label class="portal-field"><span>${label}</span><select name="${name}" ${filter.reqd ? "required" : ""}>
-						<option value="">Choose…</option>${options.map((option) => `<option value="${escapeHtml(option)}" ${value === option ? "selected" : ""}>${escapeHtml(option)}</option>`).join("")}</select></label>`;
+			frappe.query_reports ||= {};
+			const isStandardSupplierComparison = reportName === "Supplier Quotation Comparison" && reportDoc.is_standard === "Yes";
+			if (!frappe.query_reports[reportName] && isStandardSupplierComparison
+				&& reportDoc.report_type === "Script Report" && scriptSettings?.script) {
+				if (!frappe.dom?.eval) throw new Error("Frappe could not load this report’s filter definitions.");
+				frappe.dom.eval(scriptSettings.script);
+			}
+			const scriptFilters = frappe.query_reports?.[reportName]?.filters;
+			const filters = analyticsReportFilters[reportName]
+				|| (Array.isArray(scriptFilters) && scriptFilters.length ? scriptFilters : null)
+				|| (Array.isArray(scriptSettings?.filters) && scriptSettings.filters.length ? scriptSettings.filters : null)
+				|| reportDoc.filters || [];
+			if (isStandardSupplierComparison && !filters.length) {
+				throw new Error("The installed Supplier Quotation Comparison filter definitions could not be loaded.");
+			}
+			const linkAvailability = new Map();
+			for (const filter of filters.filter((candidate) => ["Link", "MultiSelectList"].includes(candidate.fieldtype))) {
+				let available = false;
+				try {
+					available = await hasPermission(filter.options, "read");
+				} catch (error) {
+					if (!permissionError(error)) throw error;
 				}
-				const inputType = filter.fieldtype === "Date" ? "date" : filter.fieldtype === "Check" ? "checkbox" : "text";
-				return `<label class="portal-field"><span>${label}</span><input name="${name}" type="${inputType}" value="${escapeHtml(value)}"
-					${inputType === "checkbox" && value ? "checked" : ""} ${filter.reqd ? "required" : ""}></label>`;
-			}).join("");
+			if (!available) {
+					try {
+						available = await hasPermission(filter.options, "select");
+					} catch (error) {
+						if (!permissionError(error)) throw error;
+					}
+				}
+				linkAvailability.set(filter.fieldname, available);
+			}
+			const unavailableRequiredFilters = filters.filter((filter) => filter.reqd
+				&& ["Link", "MultiSelectList"].includes(filter.fieldtype)
+				&& !linkAvailability.get(filter.fieldname));
+			const unavailableOptionalFilters = filters.filter((filter) => !filter.reqd
+				&& ["Link", "MultiSelectList"].includes(filter.fieldtype)
+				&& !linkAvailability.get(filter.fieldname));
+			const filterValues = Object.fromEntries(filters.map((filter) => {
+				const hasSavedValue = Object.prototype.hasOwnProperty.call(savedFilters, filter.fieldname);
+				const value = hasSavedValue ? savedFilters[filter.fieldname] : reportFilterDefault(filter);
+				return [filter.fieldname, filter.fieldtype === "MultiSelectList"
+					? Array.isArray(value) ? value : value ? [value] : []
+					: filter.fieldtype === "Check" ? (value ? 1 : 0) : value ?? ""];
+			}));
+			const filterHtml = filters.map((filter) => renderReportFilter(
+				filter,
+				filterValues[filter.fieldname],
+				!(["Link", "MultiSelectList"].includes(filter.fieldtype)) || linkAvailability.get(filter.fieldname),
+			)).join("");
+			const filterAvailabilityMessage = [
+				...unavailableRequiredFilters.map((filter) => `Required filter “${filter.label || formatLabel(filter.fieldname)}” is unavailable. Existing ${filter.options} Read or Select permission is required.`),
+				...unavailableOptionalFilters.map((filter) => `Optional filter “${filter.label || formatLabel(filter.fieldname)}” is unavailable under your current ${filter.options} permissions.`),
+			].join(" ");
 			const viewDescription = analyticsReportFilters[reportName]
 				? "Edit filters for this view. Changes are temporary and do not alter the shared report definition."
 				: "Run this saved report through Frappe’s permission-aware report API.";
@@ -1972,22 +2216,215 @@
 					<div class="form-actions"><button class="button button-primary" type="submit">Apply filters</button>
 					<button class="button button-light" type="button" data-reset-report-filters>Reset filters</button>
 					<button class="button button-light" type="button" data-return-workspace="${escapeHtml(currentWorkspace)}">Back</button></div>
+					<p class="form-feedback" role="status" aria-live="polite">${escapeHtml(filterAvailabilityMessage)}</p>
 					<div id="portal-report-results" aria-live="polite"></div></form>`,
 			);
 			const form = content.querySelector("#portal-report-form");
 			const target = form.querySelector("#portal-report-results");
 			let requestSequence = 0;
 			let filterChangeTimer = 0;
+			const multiFilterValues = new Map(filters.filter((filter) => filter.fieldtype === "MultiSelectList")
+				.map((filter) => [filter.fieldname, [...filterValues[filter.fieldname]]]));
+			const multiFilterLabels = new Map(filters.filter((filter) => filter.fieldtype === "MultiSelectList")
+				.map((filter) => [filter.fieldname, new Map()]));
+			filters.filter((filter) => filter.fieldtype === "Link").forEach((filter) => {
+				const input = [...content.querySelectorAll("[data-report-filter]")]
+					.find((candidate) => candidate.dataset.reportFilter === filter.fieldname);
+				if (input && filterValues[filter.fieldname]) input.dataset.reportLinkSelectedValue = filterValues[filter.fieldname];
+			});
+			const getFilterInput = (fieldname) => [...form.querySelectorAll("[data-report-filter]")]
+				.find((input) => input.dataset.reportFilter === fieldname);
+			const renderMultiFilterValues = (filter) => {
+				const selected = form.querySelector(`[data-report-selected="${filter.fieldname}"]`);
+				if (!selected) return;
+				selected.replaceChildren();
+				for (const value of multiFilterValues.get(filter.fieldname) || []) {
+					const chip = document.createElement("span");
+					chip.className = "portal-report-chip";
+					const text = document.createElement("span");
+					text.textContent = multiFilterLabels.get(filter.fieldname)?.get(value) || value;
+					const remove = document.createElement("button");
+					remove.type = "button";
+					remove.dataset.removeReportFilterValue = filter.fieldname;
+					remove.dataset.reportFilterValue = value;
+					remove.setAttribute("aria-label", `Remove ${value}`);
+					remove.textContent = "×";
+					chip.append(text, remove);
+					selected.appendChild(chip);
+				}
+			};
+			filters.filter((filter) => filter.fieldtype === "MultiSelectList").forEach(renderMultiFilterValues);
 			const collectFilters = () => {
 				const values = {};
 				filters.forEach((filter) => {
-					const input = form.elements[filter.fieldname];
+					if (filter.fieldtype === "MultiSelectList") {
+						values[filter.fieldname] = [...(multiFilterValues.get(filter.fieldname) || [])];
+						return;
+					}
+					const input = getFilterInput(filter.fieldname);
 					if (!input) return;
-					values[filter.fieldname] = input.type === "checkbox" ? (input.checked ? 1 : 0) : input.value;
+					values[filter.fieldname] = input.type === "checkbox" ? (input.checked ? 1 : 0)
+						: filter.fieldtype === "Link"
+							? input.dataset.reportLinkSelectedValue === input.value.trim() ? input.value.trim() : ""
+							: input.value;
 				});
 				return values;
 			};
+			const getReportLinkQuery = (filter) => {
+				if (typeof filter.get_query !== "function") return {};
+				const previousQueryReport = frappe.query_report;
+				frappe.query_report = { get_filter_value: (fieldname) => collectFilters()[fieldname] ?? "" };
+				try {
+					return filter.get_query() || {};
+				} finally {
+					if (previousQueryReport === undefined) delete frappe.query_report;
+					else frappe.query_report = previousQueryReport;
+				}
+			};
+			const reportLinkOptions = async (filter, queryText) => {
+				if (filter.fieldtype === "MultiSelectList" && typeof filter.get_data === "function") {
+					const previousErpnext = window.erpnext;
+					const originalUtils = previousErpnext?.utils;
+					window.erpnext = Object.create(previousErpnext || null);
+					window.erpnext.utils = Object.create(originalUtils || null);
+					window.erpnext.utils.get_link_options = (doctype, txt, filtersForLink = {}) => call("frappe.desk.search.search_link", {
+						doctype, txt, filters: filtersForLink, page_length: 10, reference_doctype: reportDoc.ref_doctype,
+					});
+					try {
+						return await filter.get_data(queryText);
+					} finally {
+						if (previousErpnext === undefined) delete window.erpnext;
+						else window.erpnext = previousErpnext;
+					}
+				}
+				const query = getReportLinkQuery(filter);
+				return call("frappe.desk.search.search_link", {
+					doctype: filter.options,
+					txt: queryText,
+					page_length: 10,
+					query: query.query,
+					filters: query.filters || {},
+					reference_doctype: reportDoc.ref_doctype,
+				});
+			};
+			const setupReportLinkInputs = () => {
+				for (const filter of filters.filter((candidate) => ["Link", "MultiSelectList"].includes(candidate.fieldtype)
+					&& linkAvailability.get(candidate.fieldname))) {
+					const input = getFilterInput(filter.fieldname);
+					const list = form.querySelector(`#report-link-options-${filter.fieldname}`);
+					if (!input || !list) continue;
+					const isMulti = filter.fieldtype === "MultiSelectList";
+					const setExpanded = (expanded) => {
+						list.hidden = !expanded;
+						input.setAttribute("aria-expanded", String(expanded));
+						if (!expanded) input.removeAttribute("aria-activedescendant");
+					};
+					const positionList = () => {
+						if (list.hidden || !input.isConnected) return;
+						const rect = input.getBoundingClientRect();
+						list.style.left = `${Math.max(8, rect.left)}px`;
+						list.style.width = `${rect.width}px`;
+						list.style.top = `${rect.bottom + 4}px`;
+					};
+					const selectOption = (option) => {
+						const selected = multiFilterValues.get(filter.fieldname) || [];
+						const value = option.dataset.linkValue;
+						if (isMulti) {
+							const nextValues = selected.includes(value)
+								? selected.filter((item) => item !== value) : [...selected, value];
+							multiFilterValues.set(filter.fieldname, nextValues);
+							if (!nextValues.includes(value)) multiFilterLabels.get(filter.fieldname)?.delete(value);
+							else multiFilterLabels.get(filter.fieldname)?.set(value, option.dataset.linkLabel || value);
+							renderMultiFilterValues(filter);
+							input.value = "";
+						} else {
+							input.value = value;
+							input.dataset.reportLinkSelectedValue = value;
+							input.setCustomValidity("");
+						}
+						setExpanded(false);
+						input.dispatchEvent(new Event("change", { bubbles: true }));
+						input.focus();
+					};
+					const loadOptions = async (queryText = input.value.trim()) => {
+						const sequence = (input.lookupSequence || 0) + 1;
+						input.lookupSequence = sequence;
+						const textAtRequest = input.value.trim();
+						const contextAtRequest = JSON.stringify(collectFilters());
+						try {
+							const options = await reportLinkOptions(filter, queryText);
+							if (sequence !== input.lookupSequence || !input.isConnected
+								|| textAtRequest !== input.value.trim() || contextAtRequest !== JSON.stringify(collectFilters())
+								|| document.activeElement !== input) return;
+							list.innerHTML = (options || []).map((option, index) => {
+								const value = typeof option === "string" ? option : option.value;
+								const label = typeof option === "string" ? option : option.label || option.value;
+								const description = typeof option === "string" ? "" : option.description;
+								if (isMulti) multiFilterLabels.get(filter.fieldname)?.set(value, label);
+								const selected = isMulti && (multiFilterValues.get(filter.fieldname) || []).includes(value);
+								return `<button id="${list.id}-option-${index}" class="portal-link-option" type="button" role="option"
+									aria-selected="${selected}" data-report-link-option="${index}" data-link-value="${escapeHtml(value)}" data-link-label="${escapeHtml(label)}">
+									<span>${escapeHtml(label)}</span>${description ? `<small>${escapeHtml(description)}</small>` : ""}</button>`;
+							}).join("");
+							setExpanded(Boolean(options?.length));
+							positionList();
+						} catch (error) {
+							if (sequence !== input.lookupSequence || !input.isConnected) return;
+							const feedback = form.querySelector(".form-feedback");
+							if (feedback) feedback.textContent = permissionError(error)
+								? `${filter.label || formatLabel(filter.fieldname)} suggestions are unavailable under your ${filter.options} permissions.`
+								: `${filter.label || formatLabel(filter.fieldname)} suggestions failed. ${errorMessage(error)}`;
+							setExpanded(false);
+						}
+					};
+					list.addEventListener("mousedown", (event) => event.preventDefault());
+					list.addEventListener("click", (event) => {
+						const option = event.target.closest("[data-report-link-option]");
+						if (option) selectOption(option);
+					});
+					input.addEventListener("focus", () => loadOptions(""));
+					input.addEventListener("input", () => {
+						if (!isMulti && input.dataset.reportLinkSelectedValue !== input.value.trim()) {
+							delete input.dataset.reportLinkSelectedValue;
+						}
+						input.setCustomValidity("");
+						loadOptions();
+					});
+					input.addEventListener("keydown", (event) => {
+						const options = [...list.querySelectorAll("[data-report-link-option]")];
+						const activeIndex = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
+						if (event.key === "Escape") setExpanded(false);
+						else if (event.key === "ArrowDown" && options.length) {
+							event.preventDefault();
+							const nextIndex = (activeIndex + 1) % options.length;
+							options.forEach((option, index) => option.setAttribute("aria-selected", String(index === nextIndex)));
+							input.setAttribute("aria-activedescendant", `${list.id}-option-${nextIndex}`);
+						} else if (event.key === "ArrowUp" && options.length) {
+							event.preventDefault();
+							const nextIndex = activeIndex <= 0 ? options.length - 1 : activeIndex - 1;
+							options.forEach((option, index) => option.setAttribute("aria-selected", String(index === nextIndex)));
+							input.setAttribute("aria-activedescendant", `${list.id}-option-${nextIndex}`);
+						} else if (event.key === "Enter" && !list.hidden && options.length) {
+							event.preventDefault();
+							selectOption(options[activeIndex < 0 ? 0 : activeIndex]);
+						}
+					});
+					input.addEventListener("blur", () => window.setTimeout(() => setExpanded(false), 120));
+					window.addEventListener("resize", positionList);
+					document.addEventListener("scroll", positionList, true);
+				}
+			};
 			const runReport = async () => {
+				if (unavailableRequiredFilters.length) {
+					target.innerHTML = emptyState("Required filter unavailable", filterAvailabilityMessage);
+					return;
+				}
+				for (const filter of filters.filter((candidate) => candidate.fieldtype === "Link")) {
+					const input = getFilterInput(filter.fieldname);
+					if (input) input.setCustomValidity(input.value.trim()
+						&& input.dataset.reportLinkSelectedValue !== input.value.trim()
+						? `Choose a permitted ${filter.options} value from the suggestions.` : "");
+				}
 				if (!form.reportValidity()) return;
 				const request = ++requestSequence;
 				const values = collectFilters();
@@ -2024,12 +2461,35 @@
 				clearTimeout(filterChangeTimer);
 				filterChangeTimer = window.setTimeout(runReport, 180);
 			});
+			setupReportLinkInputs();
+			form.addEventListener("click", (event) => {
+				const remove = event.target.closest("[data-remove-report-filter-value]");
+				if (!remove) return;
+				const filter = filters.find((candidate) => candidate.fieldname === remove.dataset.removeReportFilterValue);
+				if (!filter) return;
+				multiFilterValues.set(filter.fieldname, (multiFilterValues.get(filter.fieldname) || [])
+					.filter((value) => value !== remove.dataset.reportFilterValue));
+				renderMultiFilterValues(filter);
+				getFilterInput(filter.fieldname)?.dispatchEvent(new Event("change", { bubbles: true }));
+			});
 			form.querySelector("[data-reset-report-filters]").addEventListener("click", () => {
 				filters.forEach((filter) => {
-					const input = form.elements[filter.fieldname];
+					const input = getFilterInput(filter.fieldname);
+					if (filter.fieldtype === "MultiSelectList") {
+						multiFilterValues.set(filter.fieldname, [...reportFilterDefault(filter)]);
+						multiFilterLabels.get(filter.fieldname)?.clear();
+						renderMultiFilterValues(filter);
+						return;
+					}
 					if (!input) return;
 					if (input.type === "checkbox") input.checked = Boolean(filter.default);
-					else input.value = filter.default ?? "";
+					else {
+						input.value = reportFilterDefault(filter);
+						if (filter.fieldtype === "Link") {
+							if (input.value) input.dataset.reportLinkSelectedValue = input.value;
+							else delete input.dataset.reportLinkSelectedValue;
+						}
+					}
 				});
 				runReport();
 			});
@@ -2122,6 +2582,7 @@
 				"Request for Quotation|Supplier Quotation",
 				"Supplier Quotation|Purchase Order",
 				"Purchase Order|Purchase Receipt",
+				"Purchase Order|Purchase Invoice",
 			].includes(`${sourceDoctype}|${target}`);
 			if (requiresItems && Array.isArray(doc.items) && !doc.items.length) {
 				throw new Error("ERPNext found no remaining eligible items to map from this document.");
@@ -2201,10 +2662,58 @@
 					&& fieldPermission(meta, field, "read", {}))
 				.map((field) => field.fieldname);
 			const filterFields = [...new Set([...listFields, ...standardFilterFields])];
+			const isRfqList = doctype === "Request for Quotation";
+			const readableRfqField = (fieldname, fieldtype = null) => {
+				const field = (meta.fields || []).find((candidate) => candidate.fieldname === fieldname);
+				return field && (!field.hidden || field.in_standard_filter) && (!fieldtype || field.fieldtype === fieldtype)
+					&& fieldPermission(meta, field, "read", {}) ? field : null;
+			};
+			const rfqStatusField = isRfqList ? readableRfqField("status", "Select") : null;
+			const rfqDateFields = isRfqList ? [
+				{ fieldname: "transaction_date", label: "Transaction date" },
+				{ fieldname: "schedule_date", label: "Required date" },
+			].map((definition) => ({ ...definition, field: readableRfqField(definition.fieldname, "Date") }))
+				.filter((definition) => definition.field) : [];
+			const rfqLinkFields = [];
+			if (isRfqList) {
+				for (const fieldname of ["vendor", "company"]) {
+					const field = readableRfqField(fieldname, "Link");
+					if (!field?.options) continue;
+					try {
+						if (await hasPermission(field.options, "read")) {
+							rfqLinkFields.push({ fieldname, label: field.label || formatLabel(fieldname), options: field.options, field });
+						}
+					} catch (error) {
+						if (!permissionError(error)) throw error;
+					}
+				}
+			}
+			const permittedRfqFilterFields = [
+				rfqStatusField?.fieldname,
+				...rfqLinkFields.map((definition) => definition.fieldname),
+				...rfqDateFields.map((definition) => definition.fieldname),
+			].filter(Boolean);
 			const fieldOptions = filterFields.map((fieldname) => {
 				const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
 				return `<option value="${escapeHtml(fieldname)}">${escapeHtml(field?.label || formatLabel(fieldname))}</option>`;
 			}).join("");
+			const rfqLinkFilterHtml = rfqLinkFields.map((definition) => {
+				const fieldname = escapeHtml(definition.fieldname);
+				const suggestionId = `link-options-rfq-list-${fieldname}`;
+				return `<label>${escapeHtml(definition.label)}<span class="portal-link-control">
+					<input type="text" data-rfq-filter="${fieldname}" data-list-filter="${fieldname}"
+						data-link-suggestion-id="${suggestionId}" data-link-doctype="${escapeHtml(definition.options)}"
+						data-link-filters="[]" role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+						aria-expanded="false" aria-controls="${suggestionId}" autocomplete="off">
+					<div id="${suggestionId}" class="portal-link-suggestions" role="listbox" hidden></div>
+				</span></label>`;
+			}).join("");
+			const rfqStatusFilterHtml = rfqStatusField
+				? `<label>Status<select data-rfq-filter="status"><option value="">Any status</option>${String(rfqStatusField.options || "").split("\n").filter(Boolean).map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join("")}</select></label>`
+				: "";
+			const rfqDateFilterHtml = rfqDateFields.map(({ fieldname, label }) => `
+				<label>${escapeHtml(label)} from<input type="date" data-rfq-filter="${escapeHtml(`${fieldname}_from`)}"></label>
+				<label>${escapeHtml(label)} to<input type="date" data-rfq-filter="${escapeHtml(`${fieldname}_to`)}"></label>`).join("");
 			const searchableFields = listFields.filter((fieldname) => {
 				if (fieldname === "name") return true;
 				const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
@@ -2213,18 +2722,19 @@
 			const pageSize = 12;
 			target.innerHTML = `<form class="record-list-controls" aria-label="Filter ${escapeHtml(doctype)} records">
 					<label>Search<input type="search" data-list-search placeholder="Search permitted fields"></label>
-					<label>Filter field<select data-list-filter-field><option value="">No filter</option>${fieldOptions}</select></label>
+					${isRfqList ? `${rfqStatusFilterHtml}${rfqLinkFilterHtml}${rfqDateFilterHtml}` : `<label>Filter field<select data-list-filter-field><option value="">No filter</option>${fieldOptions}</select></label>
 					<label>Match<select data-list-filter-operator>
 						<option value="=">is</option><option value="!=">is not</option><option value="like">contains</option>
 						<option value=">">greater than</option><option value="<">less than</option>
 					</select></label>
-					<label>Value<input type="text" data-list-filter-value></label>
+					<label>Value<input type="text" data-list-filter-value></label>`}
 					<label>Sort by<select data-list-sort-field>${fieldOptions}</select></label>
 					<label>Direction<select data-list-sort-direction><option value="desc">Newest first</option><option value="asc">Oldest first</option></select></label>
 					<div class="record-list-actions">
 						<button class="button button-primary" type="submit">Apply</button>
 						<button class="button button-light" type="button" data-list-reset>Reset</button>
 					</div>
+					${isRfqList ? '<p class="form-feedback" role="status" aria-live="polite"></p>' : ""}
 				</form>
 				<div class="record-list-results" aria-live="polite"></div>
 				<div class="record-list-pagination" aria-live="polite"></div>`;
@@ -2235,21 +2745,37 @@
 			const defaultSortField = listFields.includes("modified") ? "modified" : listFields[0];
 			const initialFilterField = filterFields.includes(savedFilters.filterField) ? savedFilters.filterField : "";
 			form.querySelector("[data-list-search]").value = typeof savedFilters.query === "string" ? savedFilters.query : "";
-			form.querySelector("[data-list-filter-field]").value = initialFilterField;
-			form.querySelector("[data-list-filter-operator]").value = ["=", "!=", "like", ">", "<"].includes(savedFilters.filterOperator)
-				? savedFilters.filterOperator
-				: "=";
-			form.querySelector("[data-list-filter-value]").value = typeof savedFilters.filterValue === "string" ? savedFilters.filterValue : "";
+			if (!isRfqList) {
+				form.querySelector("[data-list-filter-field]").value = initialFilterField;
+				form.querySelector("[data-list-filter-operator]").value = ["=", "!=", "like", ">", "<"].includes(savedFilters.filterOperator)
+					? savedFilters.filterOperator
+					: "=";
+				form.querySelector("[data-list-filter-value]").value = typeof savedFilters.filterValue === "string" ? savedFilters.filterValue : "";
+			} else {
+				const restoredRfqFilters = savedFilters.rfqFilters || {};
+				form.querySelectorAll("[data-rfq-filter]").forEach((input) => {
+					const value = typeof restoredRfqFilters[input.dataset.rfqFilter] === "string"
+						? restoredRfqFilters[input.dataset.rfqFilter] : "";
+					input.value = value;
+					if (input.dataset.listFilter && value) input.dataset.linkSelectedValue = value;
+				});
+			}
 			sortFieldSelect.value = filterFields.includes(savedFilters.sortField) ? savedFilters.sortField : defaultSortField;
 			form.querySelector("[data-list-sort-direction]").value = savedFilters.direction === "asc" ? "asc" : "desc";
 			let page = Number.isInteger(savedFilters.page) && savedFilters.page >= 0 ? savedFilters.page : 0;
 			let requestSequence = 0;
+			const collectRfqFilters = () => Object.fromEntries([...form.querySelectorAll("[data-rfq-filter]")]
+				.map((input) => [input.dataset.rfqFilter, input.dataset.listFilter
+					? input.dataset.linkSelectedValue === input.value.trim() ? input.value.trim() : ""
+					: input.value.trim()]));
 			const persistListState = () => updateRoute({
 				filters: {
 					query: form.querySelector("[data-list-search]").value,
-					filterField: form.querySelector("[data-list-filter-field]").value,
-					filterOperator: form.querySelector("[data-list-filter-operator]").value,
-					filterValue: form.querySelector("[data-list-filter-value]").value,
+					...(isRfqList ? { rfqFilters: collectRfqFilters() } : {
+						filterField: form.querySelector("[data-list-filter-field]").value,
+						filterOperator: form.querySelector("[data-list-filter-operator]").value,
+						filterValue: form.querySelector("[data-list-filter-value]").value,
+					}),
 					sortField: sortFieldSelect.value,
 					direction: form.querySelector("[data-list-sort-direction]").value,
 					page,
@@ -2261,16 +2787,19 @@
 				const sequence = ++requestSequence;
 				results.innerHTML = `<div class="loading-state">Loading permitted records…</div>`;
 				const query = form.querySelector("[data-list-search]").value.trim();
-				const selectedFilterField = form.querySelector("[data-list-filter-field]").value;
+				const selectedFilterField = isRfqList ? "" : form.querySelector("[data-list-filter-field]").value;
 				const filterField = filterFields.includes(selectedFilterField) ? selectedFilterField : "";
-				const filterOperator = form.querySelector("[data-list-filter-operator]").value;
-				const filterValue = form.querySelector("[data-list-filter-value]").value;
+				const filterOperator = isRfqList ? "=" : form.querySelector("[data-list-filter-operator]").value;
+				const filterValue = isRfqList ? "" : form.querySelector("[data-list-filter-value]").value;
 				const selectedSortField = sortFieldSelect.value;
 				const sortField = filterFields.includes(selectedSortField) ? selectedSortField : "modified";
 				const direction = form.querySelector("[data-list-sort-direction]").value === "asc" ? "asc" : "desc";
 				const filters = filterField && filterValue !== ""
 					? [[doctype, filterField, filterOperator, filterOperator === "like" ? `%${filterValue}%` : filterValue]]
 					: [];
+				if (isRfqList) {
+					filters.push(...buildRfqListFilters(collectRfqFilters(), permittedRfqFilterFields));
+				}
 				const orFilters = query
 					? searchableFields.map((fieldname) => [doctype, fieldname, "like", `%${query}%`])
 					: [];
@@ -2281,7 +2810,8 @@
 					if (visibleRows.length) {
 						results.innerHTML = buildTable(doctype, visibleRows, listFields.filter((field) => field !== "modified"));
 					} else {
-						const filtersActive = Boolean(query || (filterField && filterValue !== ""));
+						const filtersActive = Boolean(query || (filterField && filterValue !== "")
+							|| (isRfqList && Object.values(collectRfqFilters()).some(Boolean)));
 						let canCreate = false;
 						let createPermissionError = null;
 						try {
@@ -2327,8 +2857,22 @@
 				event.preventDefault();
 				loadPage(0);
 			});
-			form.addEventListener("input", persistListState);
-			form.addEventListener("change", persistListState);
+			if (isRfqList) setupLinkInputs(form, { doctype });
+			form.addEventListener("input", (event) => {
+				if (isRfqList && event.target.dataset.listFilter
+					&& event.target.dataset.linkSelectedValue !== event.target.value.trim()) {
+					delete event.target.dataset.linkSelectedValue;
+				}
+				persistListState();
+				if (isRfqList && event.target.matches("[data-list-search]")) {
+					clearTimeout(form.searchTimer);
+					form.searchTimer = window.setTimeout(() => loadPage(0), 220);
+				}
+			});
+			form.addEventListener("change", (event) => {
+				persistListState();
+				if (isRfqList && !event.target.matches("[data-list-search]")) loadPage(0);
+			});
 			form.querySelector("[data-list-reset]").addEventListener("click", () => {
 				form.reset();
 				sortFieldSelect.value = defaultSortField;

@@ -1176,6 +1176,49 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 	width: 100%;
 }
 
+.portal-report-multiselect {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-height: 40px;
+	padding: 6px;
+	border: 1px solid #d6dcda;
+	border-radius: 6px;
+	background: #fff;
+}
+
+.portal-report-selected {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.portal-report-multiselect .portal-link-control {
+	flex: 1 1 140px;
+}
+
+.portal-report-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 3px 7px;
+	border: 1px solid var(--sb-border);
+	border-radius: 999px;
+	background: #f6f6f2;
+	color: var(--sb-ink);
+	font-size: 12px;
+}
+
+.portal-report-chip button {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--sb-muted);
+	font: inherit;
+	cursor: pointer;
+}
+
 .portal-link-suggestions:not([hidden]) {
 	position: fixed;
 	z-index: 1000;
