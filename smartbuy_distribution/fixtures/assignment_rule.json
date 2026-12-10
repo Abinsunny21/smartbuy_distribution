@@ -55,20 +55,12 @@
   "due_date_based_on": null,
   "field": null,
   "last_user": null,
-  "modified": "2026-12-08 12:33:06.836377",
+  "modified": "2026-12-10 11:19:53.931214",
   "name": "SmartBuy Lead Assignment",
   "priority": 0,
   "rule": "Round Robin",
   "unassign_condition": null,
-  "users": [
-   {
-    "parent": "SmartBuy Lead Assignment",
-    "parentfield": "users",
-    "parenttype": "Assignment Rule",
-    "user": "salesexecutive@gmail.com",
-    "weight": 1
-   }
-  ],
+  "users": [],
   "weighted_users": []
  },
  {

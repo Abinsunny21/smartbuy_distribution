@@ -16,20 +16,6 @@
  {
   "accounts": [],
   "credit_limits": [],
-  "customer_group_name": "Institutional Customer",
-  "default_price_list": null,
-  "docstatus": 0,
-  "doctype": "Customer Group",
-  "is_group": 0,
-  "modified": "2026-12-07 17:29:29.685768",
-  "name": "Institutional Customer",
-  "old_parent": "All Customer Groups",
-  "parent_customer_group": "All Customer Groups",
-  "payment_terms": null
- },
- {
-  "accounts": [],
-  "credit_limits": [],
   "customer_group_name": "Retail Customer",
   "default_price_list": null,
   "docstatus": 0,
@@ -37,6 +23,20 @@
   "is_group": 0,
   "modified": "2026-12-07 17:27:49.407772",
   "name": "Retail Customer",
+  "old_parent": "All Customer Groups",
+  "parent_customer_group": "All Customer Groups",
+  "payment_terms": null
+ },
+ {
+  "accounts": [],
+  "credit_limits": [],
+  "customer_group_name": "Institutional Customer",
+  "default_price_list": null,
+  "docstatus": 0,
+  "doctype": "Customer Group",
+  "is_group": 0,
+  "modified": "2026-12-07 17:29:29.685768",
+  "name": "Institutional Customer",
   "old_parent": "All Customer Groups",
   "parent_customer_group": "All Customer Groups",
   "payment_terms": null

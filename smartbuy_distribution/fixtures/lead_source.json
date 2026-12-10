@@ -27,14 +27,6 @@
   "details": null,
   "docstatus": 0,
   "doctype": "Lead Source",
-  "modified": "2026-12-08 11:01:20.246433",
-  "name": "Email",
-  "source_name": "Email"
- },
- {
-  "details": null,
-  "docstatus": 0,
-  "doctype": "Lead Source",
   "modified": "2026-12-08 11:01:47.201626",
   "name": "Social Media",
   "source_name": "Social Media"
@@ -54,5 +46,13 @@
   "modified": "2026-12-08 11:03:56.077862",
   "name": "Direct Sales",
   "source_name": "Direct Sales"
+ },
+ {
+  "details": null,
+  "docstatus": 0,
+  "doctype": "Lead Source",
+  "modified": "2026-12-08 11:01:20.246433",
+  "name": "Email",
+  "source_name": "Email"
  }
 ]

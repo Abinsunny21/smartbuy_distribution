@@ -1,132 +1,164 @@
 # SmartBuy Distribution
 
-SmartBuy Distributors sells electronics, home appliances and office equipment to retail, wholesale, corporate and institutional customers. This assessment app brings enquiries, quotations, procurement, follow-ups and performance reporting into one ERPNext v15 site. Sales and purchase staff work through role-specific approvals. Management can trace an amount or count on the dashboard back to the business records.
+SmartBuy Distribution is a Frappe and ERPNext app for customer relationship management, sales, purchasing, and operational reporting for a distribution business. It adds a branded, session-authenticated portal and a small set of SmartBuy-specific validations, reports, and Desk configuration while relying on ERPNext for document models, accounting, stock, permissions, and workflow execution.
 
-**Delivery status.** This is the pre-testing implementation checkpoint. The examples below are historical observations on the training site. The live configuration re-export is complete; final multi-user testing and clean-site reproduction remain open. The portal uses existing Frappe sessions, document permissions, workflows and ERPNext APIs.
+The current implementation targets Frappe and ERPNext 15. The live `smartbuy.localhost` site was inspected on 10 December 2026 and has Frappe 15.121.3, ERPNext 15.124.1, India Compliance 15.33.0, and SmartBuy Distribution 0.0.1 installed.
 
-## Requirements mapped to the implementation
+## Scope and architecture
 
-| Business requirement | Implementation | Remaining acceptance work |
-|---|---|---|
-| Capture enquiries, assign leads and track conversion | Lead Source, four Customer Groups, filtered Lead Customer Category, two Assignment Rules, standard Opportunity and Customer links | Demonstrate lead conversion and assignee reporting. Agree on the conversion numerator and denominator. |
-| Price by customer category and track the customer relationship | Standard Selling, Wholesale Selling, customer-specific Item Price, institutional quantity rule, GST fields, account manager, payment terms and customer history | Reconcile all four portal pricing paths with Desk. One earlier portal lookup yielded a zero final rate. |
-| Approve discounts and orders | Quotation validity, six workflow states, role-dependent actions, Sales Order customer reference and expected delivery date | Verify expiry enforcement and own-discount restrictions. Record customer acceptance/rejection separately from internal approval. |
-| Compare supplier offers and approve purchases | Supplier groups and contacts, Material Request, RFQ, Supplier Quotations, comparison, review flag, approved PO and Purchase Analytics | Verify a reusable comparison of price, delivery and terms. Define and demonstrate supplier performance. |
-| Track activity and lost opportunities | Next Follow-up Date, CRM Note, completed meetings, communications, lost reasons and follow-up report | Investigate the reported lost reason clearing during save. Verify closure and report access under each role. |
-| Calculate monthly commission | Submitted invoice net sales in company currency, Sales Team allocation, return adjustment and monthly slabs | Test split allocations, returns, rounding and slab boundaries. |
-| Provide management reporting | Seven Number Cards, two charts, two Script Reports, saved follow-up report, Sales Analytics and Purchase Analytics | Reconcile counts, filters and drill-downs with source documents in each authorized role. |
+- `/smartbuy` serves the public landing page and authenticated workspace.
+- `/smartbuy-login?redirect-to=/smartbuy` uses Frappe sign-in and returns users to the portal.
+- `smartbuy_distribution/www/` contains the portal and sign-in templates. `smartbuy_distribution/public/` contains the portal and login styles, JavaScript, and brand assets.
+- The browser interface reads and writes through existing permission-checked Frappe and ERPNext APIs. Role-based navigation controls which workspaces are shown; ERPNext document permissions and workflows remain authoritative for records and actions.
+- `smartbuy_distribution/hooks.py` registers the Opportunity follow-up date validation and narrowly filtered fixtures.
+- `smartbuy_distribution/Opportunity.py` rejects a next follow-up date earlier than the Opportunity date.
+- `smartbuy_distribution/smartbuy_distribution/report/` contains the Python, JavaScript, and JSON source for the two SmartBuy Script Reports.
 
-## Business scenarios and approvals
+The app does not replace Frappe Desk, ERPNext document types, accounting calculations, or stock calculations. Standard ERPNext forms, reports, and APIs remain available.
 
-**Sales.** Record a Lead and qualify it into an Opportunity. A representative records discussions and the next contact date, prepares a priced Quotation and routes it to the correct approver. After customer acceptance, create the linked Sales Order. Delivery Note, Sales Invoice and Payment Entry extend the flow through stock fulfilment, billing and collection where applicable. Follow the site's stock settings to prevent duplicate stock postings.
+## Business flows
 
-**Buying.** Raise a Material Request, send one RFQ to multiple suppliers, compare their offers and prepare a Purchase Order for approval. Receive eligible quantities on a Purchase Receipt, book the Purchase Invoice and settle it with a Payment Entry. The portal uses existing document mappers for supported actions. Review the supplier, quantities, warehouses, rates and source references before saving the next document.
+### CRM and sales
 
-| Document and condition | Approval route |
+Capture and assign Leads, qualify them into Opportunities, record follow-up dates and CRM Notes, and prepare Quotations for workflow review. Accepted Quotations can continue into Sales Orders, Delivery Notes, Sales Invoices, and Payment Entries using ERPNext documents and mappings. Selling configuration includes customer groups, a Wholesale Selling price list, a quantity-based Institutional pricing rule, and a Net 30 payment terms template.
+
+### Buying
+
+Raise a Material Request, invite suppliers through a Request for Quotation, record Supplier Quotations, compare offers, and prepare a Purchase Order for approval. Purchase Receipts, Purchase Invoices, and Payment Entries continue the flow. The portal uses ERPNext's document mappers for supported source-to-target actions and opens mapped documents as drafts for review.
+
+### Reporting
+
+The portal includes role-aware workspaces, record lists and details, search, dashboard metrics, saved reports, and report/chart drill-downs. Values are read using the signed-in session and existing Frappe/ERPNext permissions.
+
+## Roles and permissions
+
+Portal workspace visibility is based on the signed-in user's roles:
+
+| Workspace | Roles configured in the portal |
 |---|---|
-| Quotation below ₹50,000 with zero manual discount | Sales Executive through the Sales User role |
-| Quotation up to ₹5,00,000 with a manual header or line discount, or ₹50,000–₹5,00,000 inclusive | Sales Manager |
-| Quotation above ₹5,00,000 | Management |
-| Purchase Order up to and including ₹2,00,000 | Purchase Manager. Equality was a business decision because the case study specified only below and above. |
-| Purchase Order above ₹2,00,000 | Management |
+| CRM and Follow-up | Sales User, Sales Manager, Management |
+| Selling | Sales User, Sales Manager, Management, Accounts User, Accounts Manager, Fulfillment User, Stock User, Delivery User |
+| Buying | Purchase User, Purchase Manager, Management, Purchase Master Manager |
+| Management | Sales Manager, Purchase Manager, Management, Accounts Manager, Accounts User |
+| Administration | System Manager, Administrator |
 
-Workflow routing uses the company-currency grand total. An approved document has docstatus 1. A returned document can follow the configured revision action back to Draft. The institutional rule tested on the router sets a price with zero manual discount.
+These workspace rules are navigation only. The portal checks Frappe permissions before reading, creating, editing, submitting, or applying workflow actions, and the server validates requests again. The `Management` Role is included as a fixture. User accounts, passwords, role assignments, and other site-specific identities are not packaged. Create or enable destination users and assign their roles through the normal site administration process.
 
-## Implementation checkpoint ledger
+The fixtures include the current Custom DocPerm configuration scoped to Address, Quotation, Purchase Order, Sales Invoice, and Report. Review those overrides for the destination site's role model before importing them; fixture synchronization updates matching configuration records.
 
-The notebook groups multiple setup actions into a single checkpoint in several places. This ledger follows the completed work by business outcome. Transaction IDs identify training-site examples.
+## Approval workflows
 
-| Checkpoint | Work completed or observed |
-|---|---|
-| Bench and site | Checked versions and name availability, created smartbuy.localhost and smartbuy_distribution, corrected the stale app-list entry that blocked the build, then installed ERPNext and the custom app. Verified site-specific installed apps. |
-| Organization | Resolved the site-specific login, completed the setup wizard and verified SmartBuy Distributors, abbreviation SD. The portal development server used port 8001. |
-| Item masters | Created three product groups plus sample router, microwave and printer. The actual router recorded in the quotation and pricing rule is SD-ROUTER-001. |
-| Sales users | Created Afeef under the Sales Team group, set up Afeef as Sales User and Sanjay as Sales Manager. Created the Management role with Desk access and assigned it to Rahul. |
-| Buying users | Created separate enabled System Users for Purchase User and Purchase Manager so preparation and approval can be tested independently. |
-| Customer and supplier masters | Set up four customer groups and four supplier groups. Added Metro Wholesale Traders, Vertex Office Solutions, Horizon Technical Institute, Malabar Electronics Supply and Cochin Network Traders as sample parties. Linked supplier contacts. |
-| GST | Inspected Customer, Supplier and Address fields before and after installing India Compliance. Confirmed GSTIN and GST category fields in the site metadata. |
-| Commercial terms | Set router Standard Selling to ₹5,000, Metro wholesale to ₹4,500 and Vertex negotiated price to ₹4,700. Assigned SmartBuy Net 30 (100% due after 30 days) and account manager Sanjay to Vertex. The account manager coordinates the relationship. Sales Team allocation determines commission. |
-| Quantity pricing | Institutional pricing rule PRLE-0001 set the router price to ₹4,400 at 10 Nos. Nine routers yielded ₹45,000 and ten yielded ₹44,000. |
-| Quotation checks | SAL-QTN-2026-00001 had the fixed rate and zero manual discount. SAL-QTN-2026-00002 had ₹500 header discount. SAL-QTN-2026-00003 had 5% line discount at ₹4,750. The workflow condition distinguished these three cases. |
-| Sales workflow | Configured states, role permissions, transitions and revision. SAL-QTN-2026-00004 went through executive approval. SAL-QTN-2026-00005 reached Pending Sales Manager Approval. Further transition and authorization tests were deferred. |
-| Purchase workflow | Configured Draft, Pending Purchase Manager Approval, Pending Management Approval, Returned for Correction and Approved. Checked Management permissions and activated the workflow. |
-| Lead channels and assignment | Configured Website, Social Media, Email, Telephone, Existing Customer, Marketing Campaigns and Direct Sales. Added and exported the category link filtered to the four groups. General enquiries use round robin. Direct Sales uses Lead Owner. The snapshot has one round-robin representative. |
-| Opportunity setup | Inspected date fields, configured Next Follow-up Date for Open, Replied and Quotation and added the server-side lower bound. An earlier date was blocked and the same date allowed. Created lost-reason choices and recorded the unresolved save issue. |
-| Supplier comparison | MAT-MR-2026-00001 requested 10 routers for Stores - SD. PUR-RFQ-2026-00001 included both suppliers. Malabar quoted ₹3,650 each (₹36,500) on PUR-SQTN-2026-00002. Cochin quoted ₹3,800 each (₹38,000) on PUR-SQTN-2026-00003. Both quotations were submitted and reviewed. PUR-ORD-2026-00001 was created from the selected offer. |
-| Sales and commission | Afeef's contribution carried from SAL-ORD-2026-00001 to SINV-26-00001. ₹5,000 eligible sales yielded ₹50 commission. Sales Manager and Management viewed the result in Desk. |
-| Follow-up reports | Configured a saved Report Builder view, date sorting and a Script Report with overdue highlighting. Verified a persistent CRM Note and recorded a completed meeting. Vertex's 11 December follow-up displayed Upcoming on 9 December. Its 9 December interaction displayed zero elapsed days and Active. |
-| Inactivity rule | Six elapsed calendar days yielded Active; seven yielded Inactive. With no interaction, the report counts from the Opportunity Date and leaves Last Interaction Date blank. |
-| Management dashboard | Added total leads, quotations, sales orders and suppliers, quotations pending approval, supplier quotations pending review and POs pending approval. Added Lead Source and Opportunities by Status charts at half width. Two reviewed offers yielded zero pending reviews; the last recorded pending PO count was one. Sales Analytics showed ₹5,000 under Retail Customer. |
-| Frontend | Built landing and sign-in, role workspaces, dashboard, lists, document details, search, profile, reports and drill-downs. Corrected role lookup timing. Added customer and quotation forms, linked draft creation, standard Submit, workflow actions, supplier review and Opportunity notes. Removed an unavailable workflow field from Sales Order list queries. |
-| Navigation and configuration delivery | Clear global search after selection and guard against stale asynchronous results. Store internal views in tab history for Back and Forward. Expanded the fixture inventory below. Live role and browser checks are pending. |
+The live site has two active SmartBuy workflows. Both use the document's `base_grand_total` (company currency) for amount thresholds. On the current INR company, the thresholds correspond to rupees.
 
-**Portal maintenance update.** The implementation now renders the permission-checked Opportunity `notes` child table as escaped text, ordered newest first, with its saved author and timestamp when returned. This is the ERPNext CRM Notes field; it does not read timeline comments. The existing `add_note` write path is unchanged. Dynamic Link suggestions now follow their controlling Select field and ignore stale lookup responses; row actions that open records say **View**. The profile menu includes **Switch to Desk**. These changes are source- and metadata-reviewed, but signed-in browser behavior and the example Opportunity still need live verification.
+### Quotation Approval
 
-## Report calculations
+The Quotation workflow uses Draft, Pending Executive Approval, Pending Sales Manager Approval, Pending Management Approval, Approved, and Returned for Correction states.
 
-**SmartBuy Opportunity Follow-up Status** reads active Opportunities visible to the user. Scheduled dates yield Date Missing, Overdue, Due Today or Upcoming. Activity uses the latest eligible note, completed meeting or communication on or before the report date. Seven elapsed calendar days gives Inactive. Each run recalculates the values. Users with different access to activities may see different last interaction dates.
+- Above ₹500,000: the Sales User routes the Quotation to Management; Management approves it.
+- Up to and including ₹500,000, a Quotation at or above ₹50,000 or with a header or item-row manual discount routes to Sales Manager approval.
+- Below ₹50,000 with no manual discount routes to the executive approval state, which is configured for the Sales User role.
+- Sales Manager and Management can return a pending Quotation for correction. Sales User can revise a returned Quotation back to Draft.
+- The workflow's configured approval transitions for the executive path allow self-approval. Confirm that this policy is appropriate before reusing the configuration in another organization.
 
-**SmartBuy Monthly Sales Commission** groups eligible submitted sales by company, month and salesperson. It uses invoice net sales and Sales Team contributions, including returns. The applicable rate applies to the full eligible monthly amount. Nonpositive eligible sales earn zero, positive sales below ₹5 lakh earn 1%, ₹5–10 lakh inclusive earn 2%, and above ₹10 lakh earns 3%.
+The discount condition checks both the header discount and item-row discount percentage or amount.
 
-## Application structure
+### Purchase Order Approval
 
-| Path | Purpose |
-|---|---|
-| smartbuy_distribution/www/ | Branded portal and sign-in templates |
-| smartbuy_distribution/public/ | Scoped styles, JavaScript and brand assets |
-| smartbuy_distribution/Opportunity.py | Server-side follow-up date check |
-| smartbuy_distribution/hooks.py | Document event and filtered fixture definitions |
-| smartbuy_distribution/smartbuy_distribution/report/ | Commission and follow-up Script Reports |
-| smartbuy_distribution/fixtures/ | Transferable Desk configuration and selected reusable masters |
+The Purchase Order workflow uses Draft, Pending Purchase Manager Approval, Pending Management Approval, Approved, and Returned for Correction states.
 
-Open **/smartbuy** for the landing page or authenticated workspace. **/smartbuy-login?redirect-to=%2Fsmartbuy** opens the branded sign-in. Use the site-specific hostname throughout the session. The portal uses the signed-in user's permissions. Administrator access, role navigation and successful access to an individual record are distinct checks.
+- Up to and including ₹200,000: the Purchase User sends the Purchase Order to Purchase Manager approval.
+- Above ₹200,000: the Purchase User sends it to Management approval.
+- The authorized Purchase Manager or Management role can approve or return a pending order. Purchase User can revise a returned order to Draft.
+- Approval sets the workflow state to Approved and `docstatus` to submitted. The approval transitions disallow self-approval.
 
-## Installation and fixture transfer
+## Reports and dashboard configuration
 
-Training versions were Bench 5.31.0, Frappe 15.121.3, ERPNext 15.124.1 and India Compliance 15.33.0 on Ubuntu with MariaDB. Use a separate demonstration site for reproduction. The following example assumes the compatible ERPNext and India Compliance apps are available in the bench. Fetch the SmartBuy app only if it is absent.
+Two SmartBuy Script Reports are shipped as app source and are not duplicated in fixtures:
+
+- **SmartBuy Opportunity Follow-up Status** — available to Sales User, Sales Manager, and Management. It reports active Opportunities, classifies follow-up dates as missing, overdue, due today, or upcoming, and reports elapsed calendar days since the latest qualifying activity. Seven or more days is classified as Inactive. Qualifying activity includes CRM Notes, completed Opportunity meetings, and Communications on or before the report date.
+- **SmartBuy Monthly Sales Commission** — available to Accounts User and Accounts Manager. It requires a Company and any date in the commission month, uses submitted Sales Invoices and Sales Team allocations, offsets returns, and uses INR company-currency thresholds. Non-positive eligible sales earn 0%; positive sales below ₹500,000 earn 1%; ₹500,000 through ₹1,000,000 inclusive earn 2%; amounts above ₹1,000,000 earn 3%.
+
+The site also has the saved Report Builder report **SmartBuy Pending Opportunity Follow-ups.** ERPNext supplies its standard Sales Analytics, Purchase Analytics, Supplier Quotation Comparison, and standard charts; those standard report definitions are not copied into SmartBuy fixtures.
+
+The **SmartBuy Overview** dashboard contains seven Number Cards: total Leads, total Quotations, Quotations pending approval, total Sales Orders, total Suppliers, Supplier Quotations pending review, and Purchase Orders pending approval. Its charts are the standard Lead Source chart and the **SmartBuy Opportunities by Status** chart, each displayed at half width. The SmartBuy chart is grouped by Opportunity status and filtered to the configured company.
+
+## Fixture package
+
+The live export completed on 10 December 2026 with 22 JSON fixture files and 98 configuration records. The checked-in package includes:
+
+| Configuration | Records |
+|---|---:|
+| Role | 1 |
+| Custom Role | 1 |
+| Custom DocPerm | 32 |
+| Custom Fields | 5 |
+| Property Setters | 3 |
+| Workflows | 2 |
+| Workflow States | 7 |
+| Workflow Action Masters | 7 |
+| Assignment Rules | 2 |
+| Number Cards | 7 |
+| Dashboard Charts | 1 |
+| Dashboard | 1 |
+| Saved Report Builder report | 1 |
+| Selected reusable masters and commercial configuration | 28 |
+| **Total** | **98** |
+
+The selected reusable configuration consists of four Customer Groups, four Supplier Groups, three Item Groups, seven Lead Sources, six Opportunity Lost Reasons, one Price List, one Payment Term, one Payment Terms Template, and one Pricing Rule. The two SmartBuy Script Reports are installed from app source instead of fixtures.
+
+Fixture filters in `hooks.py` select named SmartBuy records and the listed configuration DocTypes. They do not export Users, site settings, credentials, backups, Customer or Supplier records, or business transactions. India Compliance-generated GST fields and property changes are not duplicated; install the compatible India Compliance app when those regional fields are needed.
+
+Assignment Rule assignee lists and cursors are site-specific. The exported fixtures intentionally clear the round-robin `users` list, `last_user`, and `current_index`; configure active Sales User assignees on the destination site. The Dashboard Chart's `last_synced_on` value is also cleared because it is runtime state. No live-site configuration was changed by this cleanup.
+
+Some configuration references destination records that are not fixtures. In particular, the company **SmartBuy Distributors**, the item referenced by the Institutional Pricing Rule, a suitable Sales User for assignment, and any Supplier, Customer, Address, warehouse, or Item Price data must be provisioned or mapped locally. The Wholesale Selling Price List and pricing rule do not include individual Item Price records. The current company's INR currency is required by the commission report.
+
+## Installation and setup
+
+Use a fresh Frappe/ERPNext 15 bench. The current site also has India Compliance installed for regional GST fields; India Compliance is not declared as a mandatory app dependency in `hooks.py`.
 
 ```bash
 cd ~/frappe-bench
 bench get-app --branch develop https://github.com/Abinsunny21/smartbuy_distribution.git
 bench new-site smartbuy-demo.localhost
 bench --site smartbuy-demo.localhost install-app erpnext
+# Optional for the site's India GST configuration:
 bench --site smartbuy-demo.localhost install-app india_compliance
-```
-
-Complete organization setup (SmartBuy Distributors, SD, INR). Prepare the assignment-rule user and the linked item SD-ROUTER-001 for the destination, including relevant master dependencies. Configure authorized users and appropriate roles. Then install and inspect the output for unresolved fixture dependencies.
-
-```bash
 bench --site smartbuy-demo.localhost install-app smartbuy_distribution
+bench --site smartbuy-demo.localhost migrate
 bench build --app smartbuy_distribution
-bench --site smartbuy-demo.localhost list-apps
 ```
 
-**Fixture coverage.** The 22 JSON files cover Management role, document and report permission overrides, customer/supplier/item groups, Lead Sources, lost reasons, Wholesale Selling, Net 30 term and template, institutional Pricing Rule, custom fields and field order, workflow states/actions and both workflows, both assignment rules, seven Number Cards, custom chart, dashboard and saved follow-up report. ERPNext supplies its standard charts and reports. The two custom Script Reports ship as source.
+Complete the site setup and create the destination company with its default currency. Review the fixture references and Custom DocPerm records before using the portal. Configure the Lead Assignment Rule assignees, create and assign user roles, and provision the required commercial masters and operational data. If India Compliance is used, install it before SmartBuy and use its supported setup flow for GST fields and tax configuration.
 
-**Live export.** On 10 December 2026, `bench --site smartbuy.localhost export-fixtures --app smartbuy_distribution` completed successfully: 22 JSON files with 98 configuration records. The export included the filtered SmartBuy workflows, assignment rules, custom fields, permission overrides, dashboard, cards, chart, saved report and selected setup configuration. The two custom Script Reports remain app source files.
-
-**Provenance and limits.** The prepared fixture set was first reconstructed from selected configuration tables in the source site's backup dated 10 December 2026 at 00:00:06, then replaced by the successful live export above. A clean-site installation still needs verification. The rules contain links to the site-specific company, item and assignment user. Provision equivalents or adapt those links for a different installation. Users, passwords, private site settings, customer/supplier identities, transactional documents and individual Item Price records must be managed separately. No database backup belongs in the repository.
-
-After approved Desk configuration changes, regenerate fixtures on the source bench and review the diff. Add new configuration names to the filters where appropriate.
+The fixtures are synchronized as part of Frappe's normal app migration. To refresh them from a configured source site:
 
 ```bash
 cd ~/frappe-bench
 bench --site smartbuy.localhost export-fixtures --app smartbuy_distribution
+```
+
+Before committing that export, inspect every fixture diff. Remove deployment-specific assignment-rule user references and round-robin cursors (`users`, `last_user`, and `current_index`) and clear `Dashboard Chart.last_synced_on`. Do not commit Users, credentials, site configuration, backups, or operational records. Then review the output with:
+
+```bash
 git -C apps/smartbuy_distribution diff -- smartbuy_distribution/fixtures
 ```
 
-On existing destinations review the permission overrides for Address, Report, Quotation, Purchase Order and Sales Invoice before migrating. Frappe can replace matching records during fixture synchronization.
+## Verification and known gaps
 
-## Final verification sequence
+Completed for the current package:
 
-1. Start at the landing page. Verify branded login and logout with Rahul (Management) first, then Afeef, Sanjay, the two purchase roles and Administrator. Check permitted and denied searches, lists, profile, cards and reports as the actual user.
-2. Select a global search result by mouse and keyboard, then start another search. Check dashboard → list → record → Back twice → Forward twice. Include chart drill-downs, reports, refresh, mapped drafts and sign-out.
-3. Exercise lead assignment and conversion, follow-up dates, persisted notes and lost reasons, the inactivity boundary and role-specific report access.
-4. Reconcile portal pricing with Desk; test quotation validity, own discounts, approval limits, corrections, customer acceptance, stock fulfilment, invoice and settlement.
-5. Follow Material Request through payment, checking mapped source references, pending quantities, supplier review, exact PO boundary and role-dependent transitions.
-6. Compare commissions, credits, cards and analytics against source documents. Record actual results and reproduce the configuration on a clean compatible site.
+- Read-only inspection of the live site's installed apps, roles, SmartBuy custom fields, property setters, workflows, assignment rules, permission overrides, reports, dashboard, cards, and chart.
+- Live fixture export with the command above; the resulting 22 files contain 98 records after removing user-specific assignment state and a runtime chart timestamp.
+- Fixture JSON validation, JavaScript syntax checks, Python source compilation checks, and Git whitespace validation for this packaging update.
 
-Use a disposable site or simulated responses for write scenarios until live test transactions are authorized. Historical Desk demonstrations and simulated portal responses provide different kinds of evidence and should be recorded separately.
+Still to verify on a disposable or clean destination site:
+
+- Install and migrate this fixture package from scratch, then check link dependencies and destination-specific permission effects.
+- Run authenticated browser checks for Sales User, Sales Manager, Purchase User, Purchase Manager, Management, and accounts roles. This documentation update did not verify those UI sessions.
+- Reconcile workflow threshold boundaries, report totals, dashboard cards, and role-specific access against authorized site records.
+- Configure and verify assignment-rule users, company and item dependencies, GST setup, and any local supplier/customer data.
+
+No migration, live business-record change, staging, commit, or push was performed as part of preparing this package.
 
 ## License
 
