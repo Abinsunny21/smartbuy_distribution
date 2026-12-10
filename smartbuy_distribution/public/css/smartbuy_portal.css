@@ -1166,6 +1166,56 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 	color: #65717a;
 }
 
+.portal-link-control {
+	position: relative;
+	display: block;
+	min-width: 0;
+}
+
+.portal-link-control > input {
+	width: 100%;
+}
+
+.portal-link-suggestions:not([hidden]) {
+	position: absolute;
+	z-index: 20;
+	top: calc(100% + 4px);
+	right: 0;
+	left: 0;
+	max-height: 260px;
+	overflow-y: auto;
+	padding: 4px;
+	border: 1px solid var(--sb-border);
+	border-radius: 7px;
+	background: var(--sb-paper);
+	box-shadow: 0 8px 20px rgba(27, 38, 48, .14);
+}
+
+.portal-link-option {
+	display: grid;
+	width: 100%;
+	gap: 3px;
+	padding: 8px 10px;
+	border: 0;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--sb-ink);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.portal-link-option:hover,
+.portal-link-option[aria-selected="true"] {
+	background: #f4f1e8;
+}
+
+.portal-link-option small {
+	color: var(--sb-muted);
+	font-size: 11px;
+	font-weight: 400;
+}
+
 .portal-form .form-actions,
 .portal-form .form-feedback {
 	margin-top: 16px;
@@ -1177,6 +1227,31 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 	border: 1px solid var(--sb-border);
 	border-radius: 8px;
 	background: #fcfcf8;
+}
+
+.quotation-items-table {
+	min-width: 780px;
+}
+
+.quotation-items-table .portal-field {
+	min-width: 110px;
+	font-size: 11px;
+}
+
+.quotation-items-table .portal-field > span:first-child {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+}
+
+.quotation-items-table .portal-field input,
+.quotation-items-table .portal-field select {
+	min-height: 36px;
+	padding: 6px 8px;
+	font-size: 12px;
 }
 
 .portal-child-table h3,
@@ -1218,6 +1293,55 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 
 .record-fields {
 	margin-top: 18px;
+}
+
+.record-detail-section {
+	margin-top: 14px;
+}
+
+.record-detail-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 13px 22px;
+	margin: 14px 0 0;
+}
+
+.record-detail-item {
+	min-width: 0;
+}
+
+.record-detail-item dt {
+	margin-bottom: 4px;
+	color: var(--sb-muted);
+	font-size: 11px;
+	font-weight: 650;
+}
+
+.record-detail-item dd {
+	margin: 0;
+	color: var(--sb-ink);
+	font-size: 13px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.record-detail-child {
+	margin-top: 12px;
+	padding: 14px;
+	border: 1px solid var(--sb-border);
+	border-radius: 7px;
+	background: var(--sb-paper);
+}
+
+.record-detail-child h4 {
+	margin: 0;
+	color: var(--sb-navy);
+	font-size: 12px;
+}
+
+.record-name-link {
+	font-size: inherit;
 }
 
 .portal-section {
@@ -1279,6 +1403,10 @@ body:has(.smartbuy-portal) .page-breadcrumbs {
 		gap: 12px;
 		min-height: auto;
 		padding: 11px 14px;
+	}
+
+	.record-detail-grid {
+		grid-template-columns: minmax(0, 1fr);
 	}
 
 	.portal-menu-toggle {

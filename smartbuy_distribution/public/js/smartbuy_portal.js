@@ -49,6 +49,17 @@
 		currentView = { ...view, sequence: viewSequence };
 		return viewSequence;
 	};
+	const updateRoute = (changes) => {
+		const previous = history.state?.smartbuy;
+		if (!previous || previous.user !== userName) return;
+		history.replaceState({
+			...history.state,
+			smartbuy: { ...previous, route: { ...previous.route, ...changes } },
+		}, "");
+	};
+	const replaceRoute = (route) => {
+		history.replaceState({ smartbuy: { user: userName, route: { workspace: currentWorkspace, ...route } } }, "");
+	};
 	const isCurrentView = (sequence) => viewSequence === sequence;
 
 	const workspaces = [
@@ -330,7 +341,20 @@
 	};
 
 	const renderMetricCards = async (target, group = null) => {
-		const visible = cardDefinitions.filter((card) => !group || card.group === group);
+		const candidates = cardDefinitions.filter((card) => !group || card.group === group);
+		const visible = [];
+		for (const card of candidates) {
+			try {
+				if (await hasPermission("Number Card", "read", card.name)
+					&& await canSearchDoctype(card.doctype)) visible.push(card);
+			} catch (error) {
+				if (!permissionError(error)) showAlert(`Could not check access to ${card.label}. ${errorMessage(error)}`);
+			}
+		}
+		if (!visible.length) {
+			target.innerHTML = emptyState("No metrics available", "No configured metrics are readable with your current permissions.");
+			return;
+		}
 		target.innerHTML = `<div class="metric-grid">${visible.map((card, index) => `
 			<button class="metric-card" type="button" data-card-index="${cardDefinitions.indexOf(card)}" aria-label="Open ${escapeHtml(card.label)}">
 				<span class="metric-label">${escapeHtml(card.label)}</span>
@@ -423,6 +447,10 @@
 			const cells = columns.map((field) => {
 				const value = row[field];
 				const formatted = escapeHtml(formatValue(field, value));
+				if (field === "name" && value) {
+					return `<td><button class="table-action record-name-link" type="button" aria-label="View ${escapeHtml(doctype)} ${escapeHtml(value)}"
+						data-record-doctype="${escapeHtml(doctype)}" data-record-name="${escapeHtml(value)}">${formatted}</button></td>`;
+				}
 				return `<td class="${isNumericColumn(field, value) ? "numeric-cell" : ""}">${isStatusField(field) ? `<span class="status-pill ${statusClass(value)}">${formatted}</span>` : formatted}</td>`;
 			}).join("");
 			const name = escapeHtml(row.name);
@@ -508,7 +536,16 @@
 		));
 	};
 
-	const renderAnalyticsEntry = (reportName, title, sequence) => {
+	const renderAnalyticsEntry = async (reportName, title, sequence) => {
+		if (!isCurrentView(sequence)) return;
+		try {
+			await call("frappe.desk.query_report.get_script", { report_name: reportName });
+		} catch (error) {
+			if (!permissionError(error) && isCurrentView(sequence)) {
+				showAlert(`${reportName} is unavailable. ${errorMessage(error)}`);
+			}
+			return;
+		}
 		if (!isCurrentView(sequence)) return;
 		content.insertAdjacentHTML("beforeend", section(
 			title,
@@ -545,11 +582,17 @@
 		return allowed.includes("name") ? allowed : ["name", ...allowed];
 	};
 
-	const renderFieldControl = (field, value, editable, childIndex = null, dynamicLinkDoctype = "", forceRequired = false) => {
+	const renderFieldControl = (field, value, editable, childIndex = null, dynamicLinkDoctype = "", forceRequired = false, parentDoctype = "") => {
 		const fieldName = escapeHtml(field.fieldname);
-		const key = childIndex === null
-			? `data-editor-field="${fieldName}"`
-			: `data-child-field="${fieldName}" data-child-index="${childIndex}"`;
+		const editKey = !editable
+			? ""
+			: childIndex === null
+				? `data-editor-field="${fieldName}"`
+				: `data-child-field="${fieldName}" data-child-index="${childIndex}"`;
+		const displayKey = childIndex === null
+			? `data-field-display="${fieldName}"`
+			: `data-field-display="${fieldName}" data-field-row-index="${childIndex}"`;
+		const key = `${editKey} ${displayKey}`.trim();
 		const label = escapeHtml(field.label || formatLabel(field.fieldname));
 		const requiredField = Boolean(field.reqd || forceRequired);
 		const required = editable && requiredField ? "required" : "";
@@ -573,6 +616,7 @@
 			Float: "number",
 			Currency: "number",
 			Percent: "number",
+			Duration: "number",
 		};
 		let control = "";
 		if (field.fieldtype === "Check") {
@@ -585,20 +629,35 @@
 		} else if (["Text", "Small Text", "Long Text", "Code", "HTML Editor"].includes(field.fieldtype)) {
 			control = `<textarea ${key} ${required} ${readonly}>${escapeHtml(inputValue)}</textarea>`;
 		} else {
-			const inputType = typeMap[field.fieldtype] || (field.fieldtype === "Link" || field.fieldtype === "Dynamic Link" ? "text" : "text");
+			const inputType = typeMap[field.fieldtype] || "text";
 			const step = field.fieldtype === "Time"
 				? 'step="1"'
-				: ["Int", "Float", "Currency", "Percent"].includes(field.fieldtype) ? 'step="any"' : "";
+				: ["Int", "Float", "Currency", "Percent", "Duration"].includes(field.fieldtype) ? 'step="any"' : "";
 			const linkDoctype = field.fieldtype === "Dynamic Link" ? dynamicLinkDoctype : field.options;
-			const listId = ["Link", "Dynamic Link"].includes(field.fieldtype) && linkDoctype
-				? `list="link-options-${fieldName}-${childIndex ?? "parent"}"` : field.fieldtype === "Dynamic Link"
-					? `list="link-options-${fieldName}-${childIndex ?? "parent"}"` : "";
-			const datalist = ["Link", "Dynamic Link"].includes(field.fieldtype) && (linkDoctype || field.fieldtype === "Dynamic Link")
-				? `<datalist id="link-options-${fieldName}-${childIndex ?? "parent"}"></datalist>` : "";
-			const dynamicLinkField = field.fieldtype === "Dynamic Link"
-				? `data-link-options-field="${escapeHtml(field.options)}"` : "";
-			control = `<input type="${inputType}" ${key} value="${escapeHtml(inputValue)}" ${required} ${readonly} ${step} ${listId}
-				${linkDoctype ? `data-link-doctype="${escapeHtml(linkDoctype)}"` : ""} ${dynamicLinkField}>${datalist}`;
+			const isLink = ["Link", "Dynamic Link"].includes(field.fieldtype);
+			const suggestionId = `link-options-${fieldName}-${childIndex ?? "parent"}`;
+			const linkQuery = isLink
+				&& parentDoctype === "Quotation"
+				&& childIndex !== null
+				&& field.fieldtype === "Link"
+				&& field.options === "UOM"
+				? "erpnext.controllers.queries.get_item_uom_query"
+				: "";
+			const linkAttributes = isLink && editable
+				? `data-link-suggestion-id="${escapeHtml(suggestionId)}"
+					data-link-doctype="${escapeHtml(linkDoctype || "")}"
+					data-link-filters="${escapeHtml(field.link_filters || "[]")}"
+					${linkQuery ? `data-link-query="${escapeHtml(linkQuery)}" data-link-query-parent="item_code"` : ""}
+					${field.fieldtype === "Dynamic Link" ? `data-link-options-field="${escapeHtml(field.options)}"` : ""}
+					role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false"
+					aria-controls="${escapeHtml(suggestionId)}"`
+				: "";
+			control = isLink && editable
+				? `<span class="portal-link-control">
+					<input type="${inputType}" ${key} value="${escapeHtml(inputValue)}" ${required} ${readonly} ${step} ${linkAttributes}>
+					<div id="${escapeHtml(suggestionId)}" class="portal-link-suggestions" role="listbox" hidden></div>
+				</span>`
+				: `<input type="${inputType}" ${key} value="${escapeHtml(inputValue)}" ${required} ${readonly} ${step}>`;
 		}
 		return `<label class="portal-field"><span>${label}${requiredField ? " *" : ""}</span>${control}</label>`;
 	};
@@ -621,6 +680,32 @@
 					&& fieldPermission(meta, childField, "read", doc)
 					&& !["Table", "Button", "HTML", "Attach", "Attach Image", "Signature", "Password"].includes(childField.fieldtype));
 				if (!rowFields.length) continue;
+				if (doc.doctype === "Quotation" && field.fieldname === "items") {
+					const quotationFields = ["item_code", "item_name", "description", "qty", "uom", "rate", "amount"]
+						.map((fieldname) => rowFields.find((candidate) => candidate.fieldname === fieldname))
+						.filter(Boolean);
+					const quotationRows = rows.map((row, index) => `
+						<tr><td>${index + 1}</td>${quotationFields.map((childField) => {
+							const allowed = canEditRows
+								&& !childField.read_only
+								&& (doc.docstatus !== 1 || childField.allow_on_submit)
+								&& fieldPermission(meta, childField, "write", doc);
+							return `<td>${renderFieldControl(childField, row[childField.fieldname], allowed, index, row[childField.options], false, doc.doctype)}</td>`;
+						}).join("")}<td>${canEditRows
+							? `<button class="table-action" type="button" data-remove-child="${escapeHtml(field.fieldname)}" data-child-index="${index}">Remove Row</button>`
+							: ""}</td></tr>`).join("");
+					controls.push(`<section class="portal-child-table portal-quotation-items" data-child-table="${escapeHtml(field.fieldname)}">
+						<div class="section-heading"><h3>${escapeHtml(field.label || field.options)}</h3>
+							${canEditRows ? `<button class="button button-light" type="button" data-add-child="${escapeHtml(field.fieldname)}">Add Row</button>` : ""}
+						</div>
+						${rows.length
+							? `<div class="data-table-wrap"><table class="data-table quotation-items-table"><thead><tr>
+								<th scope="col">#</th>${quotationFields.map((childField) => `<th scope="col">${escapeHtml(childField.label || formatLabel(childField.fieldname))}</th>`).join("")}
+								<th scope="col">Actions</th></tr></thead><tbody>${quotationRows}</tbody></table></div>`
+							: `<p class="empty-state">No items have been added.</p>`}
+					</section>`);
+					continue;
+				}
 				const rowHtml = rows.map((row, index) => `
 					<fieldset class="portal-child-row">
 						<legend>${escapeHtml(field.label || field.options)} ${index + 1}</legend>
@@ -667,56 +752,192 @@
 		}
 	};
 
-	const setupLinkInputs = (form) => {
-		const loadOptions = (input) => {
-			clearTimeout(input.lookupTimer);
-			const query = input.value.trim();
-			const list = input.list;
-			if (!list || query.length < 2 || !input.dataset.linkDoctype) {
-				if (list && (query.length < 2 || !input.dataset.linkDoctype)) list.replaceChildren();
+	const syncDisplayedFields = (form, doc, tableName = null, rowIndex = null) => {
+		form.querySelectorAll("[data-field-display]").forEach((input) => {
+			const inputRowIndex = input.dataset.fieldRowIndex;
+			const inputTable = input.closest(".portal-child-table")?.dataset.childTable || null;
+			if (tableName) {
+				if (inputTable !== tableName || Number(inputRowIndex) !== rowIndex) return;
+			} else if (inputRowIndex !== undefined) {
 				return;
 			}
+			const source = tableName ? doc[tableName]?.[rowIndex] : doc;
+			const value = source?.[input.dataset.fieldDisplay];
+			if (value === undefined) return;
+			if (input.type === "checkbox") input.checked = Boolean(value);
+			else input.value = value ?? "";
+		});
+	};
+
+	const setupLinkInputs = (form, doc) => {
+		const getRowDoc = (input) => {
+			if (!input.dataset.childField) return doc;
+			const tableName = input.closest(".portal-child-table")?.dataset.childTable;
+			const row = doc[tableName]?.[Number(input.dataset.childIndex)];
+			return row || doc;
+		};
+		const linkFilters = (input) => {
+			const filters = {};
+			const fieldDoc = getRowDoc(input);
+			const parentDoc = fieldDoc === doc ? null : doc;
+			const definitions = JSON.parse(input.dataset.linkFilters || "[]");
+			definitions.forEach(([, fieldname, operator, rawValue]) => {
+				let value = rawValue;
+				if (typeof value === "string" && value.startsWith("eval:")) {
+					value = frappe.utils.eval(value.slice(5), { doc: fieldDoc, parent: parentDoc, frappe });
+				}
+				filters[fieldname] = [operator, value];
+			});
+			return filters;
+		};
+		const setExpanded = (input, list, expanded) => {
+			list.hidden = !expanded;
+			input.setAttribute("aria-expanded", String(expanded));
+			if (!expanded) input.removeAttribute("aria-activedescendant");
+		};
+		const selectOption = (input, option) => {
+			input.value = option.dataset.linkValue;
+			input.lookupSequence = (input.lookupSequence || 0) + 1;
+			input.skipNextLookup = true;
+			setExpanded(input, input.closest(".portal-link-control").querySelector(".portal-link-suggestions"), false);
+			input.dispatchEvent(new Event("input", { bubbles: true }));
+			input.dispatchEvent(new Event("change", { bubbles: true }));
+			input.focus();
+		};
+		const loadOptions = (input, query = input.value.trim()) => {
+			clearTimeout(input.lookupTimer);
+			const sequence = (input.lookupSequence || 0) + 1;
+			input.lookupSequence = sequence;
+			const list = input.closest(".portal-link-control")?.querySelector(".portal-link-suggestions");
+			const doctype = input.dataset.linkDoctype;
+			const queryMethod = input.dataset.linkQuery;
+			const queryRow = queryMethod ? getRowDoc(input) : null;
+			if (!list || !doctype) {
+				if (list) setExpanded(input, list, false);
+				return;
+			}
+			if (queryMethod && !queryRow?.item_code) {
+				list.replaceChildren();
+				setExpanded(input, list, false);
+				return;
+			}
+			const inputValueAtRequest = input.value.trim();
 			input.lookupTimer = setTimeout(async () => {
-				const sequence = (input.lookupSequence || 0) + 1;
-				input.lookupSequence = sequence;
-				const doctype = input.dataset.linkDoctype;
 				try {
 					const rows = await call("frappe.desk.search.search_link", {
 						doctype,
 						txt: query,
 						page_length: 10,
+						query: queryMethod || undefined,
+						filters: queryMethod ? { item_code: queryRow.item_code } : linkFilters(input),
+						reference_doctype: doc.doctype,
 					});
 					if (sequence !== input.lookupSequence || !input.isConnected
-						|| doctype !== input.dataset.linkDoctype || query !== input.value.trim()) return;
-					list.innerHTML = (rows || []).map((row) =>
-						`<option value="${escapeHtml(row.value)}" label="${escapeHtml(row.label || row.value)}">${escapeHtml(row.label || row.value)}</option>`).join("");
+						|| doctype !== input.dataset.linkDoctype || inputValueAtRequest !== input.value.trim()
+						|| document.activeElement !== input) return;
+					list.innerHTML = (rows || []).map((row, index) => `
+						<button id="${list.id}-option-${index}" class="portal-link-option" type="button" role="option" aria-selected="false"
+							data-link-option="${index}" data-link-value="${escapeHtml(row.value)}">
+							<span>${escapeHtml(row.label || row.value)}</span>
+							${row.description ? `<small>${escapeHtml(row.description)}</small>` : ""}
+						</button>`).join("");
+					setExpanded(input, list, Boolean(rows?.length));
 				} catch (error) {
+					if (sequence !== input.lookupSequence || !input.isConnected
+						|| doctype !== input.dataset.linkDoctype || inputValueAtRequest !== input.value.trim()) return;
 					const feedback = form.querySelector(".form-feedback");
 					if (feedback) feedback.textContent = `Link lookup failed. ${errorMessage(error)}`;
+					setExpanded(input, list, false);
 				}
-			}, 250);
+			}, 180);
 		};
-		form.querySelectorAll("[data-link-doctype], [data-link-options-field]").forEach((input) => {
+		form.querySelectorAll("[data-link-suggestion-id]").forEach((input) => {
+			const list = input.closest(".portal-link-control").querySelector(".portal-link-suggestions");
+			list.addEventListener("mousedown", (event) => event.preventDefault());
+			input.addEventListener("focus", () => loadOptions(input, ""));
 			input.addEventListener("input", () => {
+				if (input.skipNextLookup) {
+					input.skipNextLookup = false;
+					return;
+				}
 				loadOptions(input);
 			});
+			input.addEventListener("keydown", (event) => {
+				const options = [...list.querySelectorAll("[data-link-option]")];
+				const activeIndex = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
+				if (event.key === "Escape") {
+					setExpanded(input, list, false);
+				} else if (event.key === "ArrowDown" && options.length) {
+					event.preventDefault();
+					const nextIndex = (activeIndex + 1) % options.length;
+					options.forEach((option, index) => option.setAttribute("aria-selected", String(index === nextIndex)));
+					input.setAttribute("aria-activedescendant", `${list.id}-option-${nextIndex}`);
+				} else if (event.key === "ArrowUp" && options.length) {
+					event.preventDefault();
+					const nextIndex = activeIndex <= 0 ? options.length - 1 : activeIndex - 1;
+					options.forEach((option, index) => option.setAttribute("aria-selected", String(index === nextIndex)));
+					input.setAttribute("aria-activedescendant", `${list.id}-option-${nextIndex}`);
+				} else if (event.key === "Enter" && !list.hidden && options.length) {
+					event.preventDefault();
+					selectOption(input, options[activeIndex < 0 ? 0 : activeIndex]);
+				}
+			});
+			input.addEventListener("blur", () => {
+				window.setTimeout(() => setExpanded(input, list, false), 120);
+			});
+		});
+		form.addEventListener("click", (event) => {
+			const option = event.target.closest("[data-link-option]");
+			if (!option) return;
+			const input = form.querySelector(`[data-link-suggestion-id="${option.closest(".portal-link-suggestions").id}"]`);
+			if (input) selectOption(input, option);
 		});
 		form.addEventListener("change", (event) => {
 			const source = event.target;
 			const parentField = source.dataset.editorField || source.dataset.childField;
 			if (!parentField) return;
-			form.querySelectorAll("[data-link-options-field]").forEach((input) => {
-				if (input.dataset.linkOptionsField !== parentField) return;
-				if (source.dataset.childIndex !== input.dataset.childIndex
-					|| Boolean(source.dataset.childField) !== Boolean(input.dataset.childField)) return;
-				const nextDoctype = source.value.trim();
-				if (nextDoctype === (input.dataset.linkDoctype || "")) return;
+			form.querySelectorAll("[data-link-suggestion-id]").forEach((input) => {
+				const isSameRow = source.dataset.childIndex === input.dataset.childIndex
+					&& Boolean(source.dataset.childField) === Boolean(input.dataset.childField);
+				const isDynamicParent = isSameRow && input.dataset.linkOptionsField === parentField;
+				const isQueryParent = isSameRow && input.dataset.linkQueryParent === parentField;
+				const filterDependsOn = input.dataset.linkFilters.includes(`doc.${parentField}`)
+					|| input.dataset.linkFilters.includes(`parent.${parentField}`);
+				if (!isDynamicParent && !isQueryParent && !filterDependsOn) return;
+				const list = input.closest(".portal-link-control").querySelector(".portal-link-suggestions");
+				clearTimeout(input.lookupTimer);
 				input.lookupSequence = (input.lookupSequence || 0) + 1;
-				input.dataset.linkDoctype = nextDoctype;
-				if (input.list) input.list.replaceChildren();
-				loadOptions(input);
+				list.replaceChildren();
+				setExpanded(input, list, false);
+				if (isDynamicParent) {
+					const nextDoctype = source.value.trim();
+					if (nextDoctype !== (input.dataset.linkDoctype || "")) {
+						input.dataset.linkDoctype = nextDoctype;
+						if (input.value) {
+							input.value = "";
+							syncEditorValue(input, doc);
+						}
+					}
+				}
+				if (isQueryParent && document.activeElement === input) {
+					window.setTimeout(() => {
+						if (input.isConnected && document.activeElement === input) loadOptions(input, "");
+					}, 0);
+				}
 			});
 		});
+	};
+
+	const loadQuotationUomChoices = async (itemCode, query = "", pageLength = 50) => {
+		const rows = await call("frappe.desk.search.search_link", {
+			doctype: "UOM",
+			txt: query,
+			query: "erpnext.controllers.queries.get_item_uom_query",
+			filters: { item_code: itemCode },
+			page_length: pageLength,
+			reference_doctype: "Quotation",
+		});
+		return new Set((rows || []).map((row) => row.value).filter(Boolean));
 	};
 
 	const loadQuotationItemDetails = async (form, doc, rowIndex, partyDetails, parentRequestIsCurrent = () => true) => {
@@ -759,26 +980,42 @@
 		try {
 			if (!partyDetails) throw new Error("Customer pricing context is unavailable. Change the customer or retry.");
 			if (!isCurrentRequest(parentRequestIsCurrent)) return;
+			const availableUoms = await loadQuotationUomChoices(row.item_code);
+			if (!isCurrentRequest(parentRequestIsCurrent)) return;
+			let selectedUom = row.uom && availableUoms.has(row.uom) ? row.uom : "";
+			if (row.uom && !selectedUom) {
+				const matchingUoms = await loadQuotationUomChoices(row.item_code, row.uom);
+				if (!isCurrentRequest(parentRequestIsCurrent)) return;
+				if (matchingUoms.has(row.uom)) selectedUom = row.uom;
+			}
 			["customer_group", "territory"].forEach((field) => {
 				if (partyDetails[field] !== undefined) doc[field] = partyDetails[field];
 			});
+			const quantity = row.qty === undefined || row.qty === null || row.qty === ""
+				? 1
+				: Number(row.qty);
+			const pricingDoc = {
+				...doc,
+				items: (doc.items || []).map((item) => ({ ...item })),
+			};
+			if (pricingDoc.items[rowIndex]) pricingDoc.items[rowIndex].uom = selectedUom;
 			const priceDetails = await call("erpnext.stock.get_item_details.get_item_details", {
-				doc: { ...doc },
+				doc: pricingDoc,
 				args: {
 					doctype: "Quotation",
 					company: doc.company,
 					customer: doc.party_name,
 					quotation_to: doc.quotation_to || "Customer",
 					item_code: row.item_code,
-					qty: row.qty || 1,
+					qty: quantity,
 					transaction_date: doc.transaction_date,
 					price_list: doc.selling_price_list || partyDetails.selling_price_list,
 					price_list_currency: doc.price_list_currency || partyDetails.price_list_currency,
 					plc_conversion_rate: doc.plc_conversion_rate || 1,
 					currency: doc.currency || partyDetails.currency,
 					conversion_rate: doc.conversion_rate || 1,
-					uom: row.uom,
-					conversion_factor: row.conversion_factor,
+					uom: selectedUom,
+					conversion_factor: selectedUom ? row.conversion_factor : undefined,
 					warehouse: row.warehouse,
 					set_warehouse: doc.set_warehouse,
 					stock_qty: row.stock_qty,
@@ -802,10 +1039,11 @@
 				"item_tax_template", "item_tax_rate", "income_account", "cost_center", "margin_type",
 				"margin_rate_or_amount", "pricing_rules", "blanket_order_rate",
 			];
-			itemFields.forEach((field) => {
+			itemFields.filter((field) => field !== "uom").forEach((field) => {
 				if (priceDetails[field] !== undefined) row[field] = priceDetails[field];
 			});
-			row.qty = Number(row.qty || 1);
+			row.uom = selectedUom || priceDetails.uom || priceDetails.stock_uom || row.stock_uom || "";
+			row.qty = quantity;
 			row.price_list_rate = Number(priceDetails.price_list_rate ?? row.price_list_rate ?? 0);
 			[
 				"customer_name", "customer_group", "territory", "contact_person", "contact_email", "contact_mobile",
@@ -816,87 +1054,33 @@
 				if (partyDetails[field] !== undefined) doc[field] = partyDetails[field];
 			});
 			const setCalculatedRate = () => {
+				const effectiveRate = doc.doctype === "Quotation" && row.blanket_order_rate
+					? Number(row.blanket_order_rate)
+					: Number(row.price_list_rate || 0);
 				const margin = Number(row.margin_rate_or_amount || 0);
-				let rate = Number(row.price_list_rate || 0);
-				if (row.margin_type === "Percentage") rate += rate * margin / 100;
-				else rate += margin;
-				if (Number(row.discount_amount) > 0) rate -= Number(row.discount_amount);
-				else if (Number(row.discount_percentage) > 0) rate *= 1 - Number(row.discount_percentage) / 100;
+				const rateWithMargin = row.margin_type === "Percentage"
+					? effectiveRate + effectiveRate * margin / 100
+					: effectiveRate + margin;
+				if (Number(row.discount_percentage) && !Number(row.discount_amount)) {
+					row.discount_amount = rateWithMargin * Number(row.discount_percentage) / 100;
+				}
+				let rate = rateWithMargin;
+				if (Number(row.discount_amount) > 0) {
+					rate -= Number(row.discount_amount);
+					row.discount_percentage = rateWithMargin ? 100 * Number(row.discount_amount) / rateWithMargin : 0;
+				}
+				row.rate_with_margin = rateWithMargin;
+				row.base_rate_with_margin = rateWithMargin * Number(doc.conversion_rate || 1);
 				row.rate = Math.max(0, rate);
 				row.amount = row.rate * row.qty;
 				row.base_rate = row.rate * Number(doc.conversion_rate || 1);
 				row.base_amount = row.amount * Number(doc.conversion_rate || 1);
+				row.net_rate = row.rate;
+				row.net_amount = row.amount;
 			};
 			setCalculatedRate();
-			const pricingRows = (doc.items || []).map((item, index) => ({
-				row: item,
-				payload: {
-					doctype: item.doctype || "Quotation Item",
-					name: item.name || `portal-row-${index}`,
-					child_docname: item.name || `portal-row-${index}`,
-					item_code: item.item_code,
-					item_group: item.item_group,
-					brand: item.brand,
-					qty: item.qty,
-					stock_qty: item.stock_qty,
-					uom: item.uom,
-					stock_uom: item.stock_uom,
-					parenttype: "Quotation",
-					parent: doc.name || "",
-					pricing_rules: item.pricing_rules,
-					is_free_item: item.is_free_item,
-					warehouse: item.warehouse,
-					price_list_rate: item.price_list_rate,
-					conversion_factor: item.conversion_factor || 1,
-					discount_percentage: item.discount_percentage,
-					discount_amount: item.discount_amount,
-					margin_type: item.margin_type,
-					margin_rate_or_amount: item.margin_rate_or_amount,
-				},
-			})).filter(({ payload }) => payload.item_code);
-			const pricingRules = await call("erpnext.accounts.doctype.pricing_rule.pricing_rule.apply_pricing_rule", {
-				doc: { ...doc, customer: doc.quotation_to === "Customer" ? doc.party_name : undefined },
-				args: {
-					items: pricingRows.map(({ payload }) => payload),
-					customer: doc.quotation_to === "Customer" ? doc.party_name : undefined,
-					quotation_to: doc.quotation_to || "Customer",
-					customer_group: doc.customer_group,
-					territory: doc.territory,
-					currency: doc.currency,
-					conversion_rate: doc.conversion_rate || 1,
-					price_list: doc.selling_price_list,
-					price_list_currency: doc.price_list_currency,
-					plc_conversion_rate: doc.plc_conversion_rate || 1,
-					company: doc.company,
-					transaction_date: doc.transaction_date,
-					campaign: doc.campaign,
-					sales_partner: doc.sales_partner,
-					ignore_pricing_rule: doc.ignore_pricing_rule || 0,
-					doctype: "Quotation",
-					name: doc.name || "",
-					is_return: 0,
-					is_internal_customer: doc.is_internal_customer || 0,
-				},
-			});
-			if (!isCurrentRequest(parentRequestIsCurrent)) return;
-			const rowRuleIndex = pricingRows.findIndex(({ row: candidate }) => candidate === row);
-			const rowRule = pricingRules?.[rowRuleIndex];
-			if (rowRule) Object.assign(row, rowRule);
-			if (rowRule?.price_list_rate !== undefined) row.price_list_rate = Number(rowRule.price_list_rate);
-			setCalculatedRate();
-			form.querySelectorAll("[data-child-field]").forEach((input) => {
-				if (Number(input.dataset.childIndex) !== rowIndex) return;
-				const value = row[input.dataset.childField];
-				if (value === undefined) return;
-				if (input.type === "checkbox") input.checked = Boolean(value);
-				else input.value = value;
-			});
-			form.querySelectorAll("[data-editor-field]").forEach((input) => {
-				const value = doc[input.dataset.editorField];
-				if (value === undefined) return;
-				if (input.type === "checkbox") input.checked = Boolean(value);
-				else input.value = value;
-			});
+			syncDisplayedFields(form, doc, "items", rowIndex);
+			syncDisplayedFields(form, doc);
 			const displayRate = new Intl.NumberFormat("en-IN", {
 				style: "currency",
 				currency: doc.currency || "INR",
@@ -904,20 +1088,7 @@
 			status.textContent = `ERPNext price: ${displayRate} per ${row.uom || row.stock_uom || "unit"} (price list ${doc.selling_price_list || "not set"}).`;
 		} catch (error) {
 			if (isCurrentRequest(parentRequestIsCurrent)) {
-				const margin = Number(row.margin_rate_or_amount || 0);
-				let rate = Number(row.price_list_rate || 0);
-				if (row.margin_type === "Percentage") rate += rate * margin / 100;
-				else rate += margin;
-				if (Number(row.discount_amount) > 0) rate -= Number(row.discount_amount);
-				else if (Number(row.discount_percentage) > 0) rate *= 1 - Number(row.discount_percentage) / 100;
-				row.rate = Math.max(0, rate);
-				row.amount = row.rate * Number(row.qty || 1);
-				form.querySelectorAll("[data-child-field]").forEach((input) => {
-					if (Number(input.dataset.childIndex) !== rowIndex) return;
-					const value = row[input.dataset.childField];
-					if (value !== undefined) input.value = value;
-				});
-				status.textContent = `Pricing rule check failed. Price-list rate is shown; retry before saving. ${errorMessage(error)}`;
+				status.textContent = `ERPNext pricing lookup failed. Your current item values have been kept. ${errorMessage(error)}`;
 			}
 		}
 	};
@@ -952,17 +1123,28 @@
 			["customer_group", "territory"].forEach((field) => {
 				if (partyDetails[field] !== undefined) doc[field] = partyDetails[field];
 			});
-			form.querySelectorAll("[data-editor-field]").forEach((input) => {
-				const value = doc[input.dataset.editorField];
-				if (value === undefined) return;
-				if (input.type === "checkbox") input.checked = Boolean(value);
-				else input.value = value;
-			});
+			syncDisplayedFields(form, doc);
 			await Promise.all((doc.items || []).map((item, index) =>
 				item.item_code ? loadQuotationItemDetails(form, doc, index, partyDetails, isCurrentRequest) : null));
 		} catch (error) {
 			if (isCurrentRequest() && status) status.textContent = `Pricing unavailable. ${errorMessage(error)}`;
 		}
+	};
+
+	const prepareDocumentPayload = (doc, meta, docs) => {
+		const payload = JSON.parse(JSON.stringify(doc));
+		const removeBlankReadOnlyFields = (record, recordMeta) => {
+			for (const field of recordMeta.fields || []) {
+				if (field.read_only && record[field.fieldname] === "") delete record[field.fieldname];
+				if (field.fieldtype !== "Table" || !Array.isArray(record[field.fieldname])) continue;
+				const childMeta = docs.find((candidate) => candidate.name === field.options);
+				if (childMeta) {
+					record[field.fieldname].forEach((row) => removeBlankReadOnlyFields(row, childMeta));
+				}
+			}
+		};
+		removeBlankReadOnlyFields(payload, meta);
+		return payload;
 	};
 
 	const renderDocumentEditor = async (doctype, name = "", suppliedDoc = null, draftKey = "") => {
@@ -988,7 +1170,7 @@
 			if (isNew) {
 				doc.owner ||= userName;
 				for (const field of meta.fields || []) {
-					if (doc[field.fieldname] !== undefined || !field.default) continue;
+					if (doc[field.fieldname] !== undefined || field.default === undefined || field.default === null || field.default === "") continue;
 					if (field.default === "__user") doc[field.fieldname] = userName;
 					else if (field.default === "Today" || field.default === "__today") doc[field.fieldname] = getToday();
 					else if (field.default === "Now" || field.default === "__now") doc[field.fieldname] = frappe.datetime?.now_datetime?.() || new Date().toISOString().slice(0, 16).replace("T", " ");
@@ -1000,7 +1182,7 @@
 					doc.valid_till ||= getFutureDate(30);
 				}
 				const itemsField = (meta.fields || []).find((field) => field.fieldtype === "Table" && field.fieldname === "items");
-				if (itemsField && !doc.items?.length) doc.items = [{ doctype: itemsField.options }];
+				if (itemsField && doctype !== "Quotation" && !doc.items?.length) doc.items = [{ doctype: itemsField.options }];
 			}
 			const canWrite = await hasPermission(doctype, isNew ? "create" : "write", name);
 			if (!isCurrentView(sequence)) return;
@@ -1021,7 +1203,7 @@
 				</form>`,
 			);
 			const form = content.querySelector("#portal-document-form");
-			setupLinkInputs(form);
+			setupLinkInputs(form, doc);
 			if (doctype === "Quotation") {
 				form.insertAdjacentHTML("beforeend", `<p id="item-pricing-status" class="form-feedback" role="status" aria-live="polite">ERPNext pricing is loaded after you select each Customer, Company, and Item.</p>`);
 			}
@@ -1032,7 +1214,7 @@
 				if (event.target.matches("[data-editor-field], [data-child-field]")) syncEditorValue(event.target, doc);
 				if (doctype !== "Quotation") return;
 				if (["item_code", "qty", "uom", "conversion_factor"].includes(event.target.dataset.childField)
-					|| ["party_name", "company", "transaction_date", "selling_price_list", "price_list_currency", "currency"].includes(event.target.dataset.editorField)) {
+					|| ["quotation_to", "party_name", "company", "transaction_date", "selling_price_list", "price_list_currency", "currency"].includes(event.target.dataset.editorField)) {
 					refreshQuotationItems(form, doc, {
 						resetPriceList: event.target.dataset.editorField === "party_name",
 					});
@@ -1048,8 +1230,7 @@
 					doc[field.fieldname] ||= [];
 					doc[field.fieldname].push({ doctype: field.options });
 				} else {
-					const fieldset = removeButton.closest(".portal-child-row");
-					const table = fieldset?.closest(".portal-child-table");
+					const table = removeButton.closest(".portal-child-table");
 					const fieldname = table?.dataset.childTable;
 					const index = Number(removeButton.dataset.childIndex);
 					if (fieldname && doc[fieldname]) doc[fieldname].splice(index, 1);
@@ -1068,7 +1249,8 @@
 					if (!await hasPermission(doctype, isNew ? "create" : "write", name)) {
 						throw new Error(`Your current ERPNext permissions no longer allow ${isNew ? "creating" : "editing"} this record.`);
 					}
-					const saved = await call(isNew ? "frappe.client.insert" : "frappe.client.save", { doc });
+					const payload = prepareDocumentPayload(doc, meta, docs);
+					const saved = await call(isNew ? "frappe.client.insert" : "frappe.client.save", { doc: payload });
 					if (draftKey) editorDrafts.delete(draftKey);
 					if (!isCurrentView(sequence)) return;
 					// Replace the completed editor so Back cannot reopen a submitted form.
@@ -1199,7 +1381,15 @@
 	};
 
 	const renderRecordView = async (doctype, name) => {
-		const sequence = beginView({ type: "record", doctype, name, refresh: () => renderRecordView(doctype, name) });
+		const activeRoute = history.state?.smartbuy?.route;
+		const returnRoute = activeRoute?.type === "record" ? activeRoute.returnRoute : activeRoute;
+		const sequence = beginView({
+			type: "record",
+			doctype,
+			name,
+			returnRoute,
+			refresh: () => renderRecordView(doctype, name),
+		});
 		content.innerHTML = `<div class="empty-state"><strong>Loading record</strong>Checking read permissions and current document state…</div>`;
 		try {
 			if (!await hasPermission(doctype, "read", name)) {
@@ -1213,6 +1403,8 @@
 			]);
 			if (!isCurrentView(sequence)) return;
 			const canWrite = await hasPermission(doctype, "write", name);
+			if (!isCurrentView(sequence)) return;
+			const primaryContact = await loadPrimaryContactDetails(doc, meta);
 			if (!isCurrentView(sequence)) return;
 			let transitions = [];
 			let workflowMessage = "";
@@ -1246,8 +1438,10 @@
 						${doctype === "Request for Quotation" && target === "Supplier Quotation" ? 'data-map-requires-supplier="1"' : ""}>${escapeHtml(label)}</button>`);
 				}
 			}
-			const eventPermission = await hasPermission("Event", "create");
+			const meetingSupported = ["Customer", "Lead", "Opportunity"].includes(doctype);
+			const eventPermission = meetingSupported && await hasPermission("Event", "create");
 			if (!isCurrentView(sequence)) return;
+			const canAddComment = doctype === "Opportunity" && canWrite;
 			const canSubmit = Boolean(meta.is_submittable)
 				&& Number(doc.docstatus) === 0
 				&& !(workflowManaged && (workflowConfigured || workflowMessage))
@@ -1273,8 +1467,8 @@
 			const actionButtons = [
 				canSubmit ? `<button class="button button-primary" type="button" data-submit-doctype="${escapeHtml(doctype)}" data-submit-name="${escapeHtml(name)}">Submit</button>` : "",
 				canWrite ? `<button class="button button-primary" type="button" data-edit-doctype="${escapeHtml(doctype)}" data-edit-name="${escapeHtml(name)}">Edit</button>` : "",
-				`<button class="button button-light" type="button" data-add-comment-doctype="${escapeHtml(doctype)}" data-add-comment-name="${escapeHtml(name)}">${doctype === "Opportunity" ? "Add CRM Note" : "Add timeline comment"}</button>`,
-				eventPermission ? `<button class="button button-light" type="button" data-add-event-doctype="${escapeHtml(doctype)}" data-add-event-name="${escapeHtml(name)}">Schedule meeting</button>` : "",
+				canAddComment ? `<button class="button button-light" type="button" data-add-comment-doctype="${escapeHtml(doctype)}" data-add-comment-name="${escapeHtml(name)}">Add CRM Note</button>` : "",
+				eventPermission ? `<button class="button button-light" type="button" data-add-event-doctype="${escapeHtml(doctype)}" data-add-event-name="${escapeHtml(name)}">Schedule Meeting</button>` : "",
 				supplierSelect,
 				...mappingButtons,
 				`<a class="button button-outline" href="${escapeHtml(deskHref(doctype, name))}" target="_blank" rel="noopener">Open in Desk</a>`,
@@ -1288,12 +1482,14 @@
 					: "";
 			content.innerHTML = section(
 				`${doctype}: ${name}`,
-				`Current status: ${doc.workflow_state || doc.status || (doc.docstatus === 1 ? "Submitted" : "Draft")}. Server permissions govern every action.`,
-				`<div class="portal-action-toolbar">${actionButtons}</div>
+				`Current status: ${recordStatus(doc, meta)}. Server permissions govern every action.`,
+				`<div class="portal-action-toolbar">
+					<button class="button button-light" type="button" data-record-back data-return-workspace="${escapeHtml(currentWorkspace)}">Back</button>${actionButtons}</div>
 					${workflowHtml}
 					${reviewFormHtml}
-					<div class="portal-form-grid record-fields">${renderEditorBody(doc, meta, docs, false)}</div>
-					${renderOpportunityNotes(doc)}`,
+					${renderRecordDetails(doc, meta, docs)}
+					${renderPrimaryContactDetails(doc, primaryContact)}
+					${renderOpportunityNotes(doc, meta, docs)}`,
 			);
 			const reviewForm = content.querySelector("[data-supplier-review-form]");
 			reviewForm?.addEventListener("submit", async (event) => {
@@ -1328,19 +1524,240 @@
 		}
 	};
 
-	const renderOpportunityNotes = (doc) => {
+	const readableField = (doc, meta, fieldname) => {
+		const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
+		return field && !field.hidden && fieldPermission(meta, field, "read", doc) ? field : null;
+	};
+
+	const loadPrimaryContactDetails = async (doc, meta) => {
+		const configuration = {
+			Customer: { reference: "customer_primary_contact", email: "email_id", phone: ["mobile_no", "phone"] },
+			Opportunity: { reference: "contact_person", email: "contact_email", phone: ["contact_mobile", "phone"] },
+		}[doc.doctype];
+		if (!configuration) return null;
+		const referenceField = readableField(doc, meta, configuration.reference);
+		const contactName = referenceField ? doc[configuration.reference] : "";
+		const parentEmailField = readableField(doc, meta, configuration.email);
+		const parentPhoneField = configuration.phone.find((fieldname) => readableField(doc, meta, fieldname));
+		let contact = null;
+		let contactMeta = null;
+		if (contactName) {
+			try {
+				if (await hasPermission("Contact", "read", contactName)) {
+					const [contactDoc, bundle] = await Promise.all([
+						call("frappe.client.get", { doctype: "Contact", name: contactName }),
+						loadMetaBundle("Contact"),
+					]);
+					contact = contactDoc;
+					contactMeta = bundle.meta;
+				}
+			} catch (error) {
+				if (!permissionError(error)) showAlert(`Primary contact details unavailable. ${errorMessage(error)}`);
+			}
+		}
+		const firstName = contact && readableField(contact, contactMeta, "first_name") ? contact.first_name : "";
+		const lastName = contact && readableField(contact, contactMeta, "last_name") ? contact.last_name : "";
+		const contactDisplayName = [firstName, lastName].filter(Boolean).join(" ");
+		const contactEmail = contact && readableField(contact, contactMeta, "email_id") ? contact.email_id : "";
+		const contactPhone = contact
+			? ["mobile_no", "phone"].map((fieldname) =>
+				readableField(contact, contactMeta, fieldname) ? contact[fieldname] : "").find(Boolean)
+			: "";
+		const parentPhone = parentPhoneField ? doc[parentPhoneField] : "";
+		return {
+			referenceLabel: referenceField?.label || (doc.doctype === "Customer" ? "Primary Contact" : "Contact Person"),
+			referenceValue: contactDisplayName || contactName || (referenceField ? "No primary contact linked" : ""),
+			referenceReadable: Boolean(referenceField),
+			email: contactEmail || (parentEmailField ? doc[configuration.email] : ""),
+			emailReadable: Boolean(contactEmail || parentEmailField),
+			phone: contactPhone || parentPhone || "",
+			phoneReadable: Boolean(contactPhone || parentPhoneField),
+		};
+	};
+
+	const renderPrimaryContactDetails = (doc, contact) => {
+		if (!contact || !["Customer", "Opportunity"].includes(doc.doctype)) return "";
+		const fields = [
+			contact.referenceReadable
+				? `<div class="record-detail-item"><dt>${escapeHtml(contact.referenceLabel)}</dt><dd>${escapeHtml(contact.referenceValue)}</dd></div>`
+				: "",
+			contact.emailReadable
+				? `<div class="record-detail-item"><dt>Email</dt><dd>${escapeHtml(contact.email || "—")}</dd></div>`
+				: "",
+			contact.phoneReadable
+				? `<div class="record-detail-item"><dt>Phone</dt><dd>${escapeHtml(contact.phone || "—")}</dd></div>`
+				: "",
+		].filter(Boolean);
+		if (!fields.length) return "";
+		return `<section class="portal-section record-detail-section"><h3>Primary contact details</h3>
+			<dl class="record-detail-grid">${fields.join("")}</dl></section>`;
+	};
+
+	const recordStatus = (doc, meta) => {
+		for (const fieldname of ["workflow_state", "status"]) {
+			if (readableField(doc, meta, fieldname) && doc[fieldname]) return doc[fieldname];
+		}
+		return Number(doc.docstatus) === 1 ? "Submitted" : Number(doc.docstatus) === 2 ? "Cancelled" : "Draft";
+	};
+
+	const renderDetailField = (doc, meta, fieldname) => {
+		const field = readableField(doc, meta, fieldname);
+		if (!field) return "";
+		const value = doc[fieldname];
+		let displayValue = "—";
+		if (value !== null && value !== undefined && value !== "") {
+			if (field.fieldtype === "Check") {
+				displayValue = value === true || value === 1 || ["1", "true", "yes"].includes(String(value).toLowerCase())
+					? "Yes"
+					: "No";
+			} else if (field.fieldtype === "Currency" && Number.isFinite(Number(value))) {
+				displayValue = new Intl.NumberFormat("en-IN", {
+					style: "currency",
+					currency: doc.currency || "INR",
+				}).format(Number(value));
+			} else {
+				displayValue = formatValue(fieldname, value);
+			}
+		}
+		return `<div class="record-detail-item"><dt>${escapeHtml(field.label || formatLabel(fieldname))}</dt>
+			<dd>${escapeHtml(displayValue)}</dd></div>`;
+	};
+
+	const renderDetailSection = (title, doc, meta, fieldnames) => {
+		const fields = fieldnames.map((fieldname) => renderDetailField(doc, meta, fieldname)).filter(Boolean);
+		if (!fields.length) return "";
+		return `<section class="portal-section record-detail-section"><h3>${escapeHtml(title)}</h3>
+			<dl class="record-detail-grid">${fields.join("")}</dl></section>`;
+	};
+
+	const firstReadableField = (doc, meta, fieldnames) =>
+		fieldnames.find((fieldname) => readableField(doc, meta, fieldname));
+
+	const renderChildDetails = (doc, meta, bundle, fieldname, title, preferredFields = null) => {
+		const tableField = readableField(doc, meta, fieldname);
+		if (!tableField || tableField.fieldtype !== "Table") return "";
+		const childMeta = bundle.find((candidate) => candidate.name === tableField.options);
+		if (!childMeta) return "";
+		const readableFields = (childMeta.fields || []).filter((field) =>
+			!field.hidden
+			&& field.fieldtype !== "Section Break"
+			&& field.fieldtype !== "Column Break"
+			&& field.fieldtype !== "Tab Break"
+			&& fieldPermission(meta, field, "read", doc)
+			&& !["Table", "Button", "HTML", "Attach", "Attach Image", "Signature", "Password"].includes(field.fieldtype));
+		const fields = preferredFields
+			? preferredFields.map((fieldname) => readableFields.find((field) => field.fieldname === fieldname)).filter(Boolean)
+			: readableFields;
+		if (!fields.length) return "";
+		const rows = Array.isArray(doc[fieldname]) ? doc[fieldname] : [];
+		const rowHtml = rows.map((row, index) => `<article class="record-detail-child">
+			<h4>${escapeHtml(title)} ${index + 1}</h4>
+			<dl class="record-detail-grid">${fields.map((field) => {
+				const value = row[field.fieldname];
+				let displayValue = "—";
+				if (value !== null && value !== undefined && value !== "") {
+					if (field.fieldtype === "Check") {
+						displayValue = value === true || value === 1 || ["1", "true", "yes"].includes(String(value).toLowerCase())
+							? "Yes"
+							: "No";
+					} else if (field.fieldtype === "Currency" && Number.isFinite(Number(value))) {
+						displayValue = new Intl.NumberFormat("en-IN", {
+							style: "currency",
+							currency: row.currency || doc.currency || "INR",
+						}).format(Number(value));
+					} else displayValue = formatValue(field.fieldname, value);
+				}
+				return `<div class="record-detail-item"><dt>${escapeHtml(field.label || formatLabel(field.fieldname))}</dt>
+					<dd>${escapeHtml(displayValue)}</dd></div>`;
+			}).join("")}</dl></article>`).join("");
+		return `<section class="portal-section record-detail-section"><h3>${escapeHtml(title)}</h3>
+			${rowHtml || `<p class="empty-state">No ${escapeHtml(title.toLowerCase())} are listed on this document.</p>`}
+		</section>`;
+	};
+
+	const renderRecordDetails = (doc, meta, bundle) => {
+		if (doc.doctype === "Opportunity") {
+			return renderDetailSection("Opportunity details", doc, meta, [
+				"party_name", "opportunity_owner", "status", "custom_next_followup_date",
+			]);
+		}
+		if (doc.doctype === "Sales Invoice") {
+			return [
+				renderDetailSection("Invoice details", doc, meta, [
+					firstReadableField(doc, meta, ["customer_name", "customer"]),
+					"posting_date", "due_date", "status",
+				].filter(Boolean)),
+				renderChildDetails(doc, meta, bundle, "items", "Items", [
+					"item_code", "item_name", "description", "qty", "uom", "rate", "amount",
+				]),
+				renderDetailSection("Totals", doc, meta, ["total", "net_total", "total_taxes_and_charges", "grand_total", "outstanding_amount"]),
+			].join("");
+		}
+		if (doc.doctype === "Purchase Order") {
+			return [
+				renderDetailSection("Purchase order details", doc, meta, [
+					firstReadableField(doc, meta, ["supplier_name", "supplier"]),
+					"workflow_state", "status", "transaction_date", "schedule_date", "required_by", "due_date",
+				].filter(Boolean)),
+				renderChildDetails(doc, meta, bundle, "items", "Items", [
+					"item_code", "item_name", "description", "qty", "uom", "schedule_date", "rate", "amount",
+				]),
+				renderDetailSection("Totals", doc, meta, ["total", "net_total", "total_taxes_and_charges", "grand_total"]),
+			].join("");
+		}
+		if (doc.doctype === "Customer") {
+			const contactFields = new Set(["customer_primary_contact", "email_id", "mobile_no"]);
+			const detailFields = (meta.fields || [])
+				.filter((field) => field.fieldtype !== "Table" && !contactFields.has(field.fieldname))
+				.map((field) => field.fieldname);
+			return renderDetailSection("Customer details", doc, meta, detailFields);
+		}
+		const detailFields = (meta.fields || [])
+			.filter((field) => field.fieldtype !== "Table" && !["Button", "HTML", "Attach", "Attach Image", "Signature", "Password"].includes(field.fieldtype))
+			.map((field) => field.fieldname);
+		const details = renderDetailSection("Document details", doc, meta, detailFields);
+		const tables = (meta.fields || [])
+			.filter((field) => field.fieldtype === "Table")
+			.map((field) => renderChildDetails(doc, meta, bundle, field.fieldname, field.label || field.options))
+			.join("");
+		return `${details}${tables}`;
+	};
+
+	const noteText = (value) => {
+		const parsed = new DOMParser().parseFromString(String(value || ""), "text/html");
+		parsed.body.querySelectorAll("script, style, iframe, object").forEach((node) => node.remove());
+		parsed.body.querySelectorAll("br").forEach((node) => node.replaceWith("\n"));
+		parsed.body.querySelectorAll("p, div, li").forEach((node) => node.append("\n"));
+		return escapeHtml((parsed.body.textContent || "").replace(/\n{3,}/g, "\n\n").trim());
+	};
+
+	const renderOpportunityNotes = (doc, meta, bundle) => {
 		// Opportunity.notes is hidden in ERPNext metadata, so the generic field renderer omits it.
 		// Render only the field returned by the permission-checked document API; do not read timeline comments.
-		if (doc.doctype !== "Opportunity" || !Array.isArray(doc.notes)) return "";
+		const notesField = meta.fields?.find((field) => field.fieldname === "notes");
+		const noteMeta = notesField && bundle.find((candidate) => candidate.name === notesField.options);
+		const readableNoteField = noteMeta?.fields?.find((field) =>
+			field.fieldname === "note" && fieldPermission(meta, field, "read", doc));
+		const readableDateField = noteMeta?.fields?.find((field) =>
+			field.fieldname === "added_on" && fieldPermission(meta, field, "read", doc));
+		const readableAuthorField = noteMeta?.fields?.find((field) =>
+			field.fieldname === "added_by" && fieldPermission(meta, field, "read", doc));
+		if (doc.doctype !== "Opportunity"
+			|| !Array.isArray(doc.notes)
+			|| !notesField
+			|| !fieldPermission(meta, notesField, "read", doc)
+			|| !readableNoteField) return "";
 		const notes = doc.notes.map((note, index) => ({ ...note, _portalIndex: index }))
-			.sort((a, b) => String(b.added_on || "").localeCompare(String(a.added_on || "")) || a._portalIndex - b._portalIndex);
+			.sort((a, b) => readableDateField
+				? String(b.added_on || "").localeCompare(String(a.added_on || "")) || a._portalIndex - b._portalIndex
+				: a._portalIndex - b._portalIndex);
 		const noteRows = notes.map((note) => `
 			<article class="portal-crm-note">
 				<div class="portal-crm-note-meta">
-					${note.added_on ? `<time>${escapeHtml(note.added_on)}</time>` : ""}
-					${note.added_by ? `<span>${escapeHtml(note.added_by)}</span>` : ""}
+					${readableDateField && note.added_on ? `<time>${escapeHtml(note.added_on)}</time>` : ""}
+					${readableAuthorField && note.added_by ? `<span>${escapeHtml(note.added_by)}</span>` : ""}
 				</div>
-				<div class="portal-crm-note-content">${escapeHtml(note.note || "")}</div>
+				<div class="portal-crm-note-content">${noteText(note.note)}</div>
 			</article>`).join("");
 		return `<section class="portal-section portal-crm-notes" aria-label="CRM Notes">
 			<h3>CRM Notes</h3>
@@ -1372,8 +1789,8 @@
 		}
 	};
 
-	const renderReportView = async (reportName) => {
-		const viewToken = beginView({ type: "report", reportName });
+	const renderReportView = async (reportName, savedFilters = {}) => {
+		const viewToken = beginView({ type: "report", reportName, filters: savedFilters });
 		content.innerHTML = `<div class="empty-state"><strong>Loading report</strong>Checking report access and saved filters…</div>`;
 		try {
 			await call("frappe.desk.query_report.get_script", { report_name: reportName });
@@ -1384,7 +1801,7 @@
 			const filterHtml = filters.map((filter) => {
 				const name = escapeHtml(filter.fieldname);
 				const label = escapeHtml(filter.label || formatLabel(filter.fieldname));
-				const value = filter.default ?? "";
+				const value = savedFilters[filter.fieldname] ?? filter.default ?? "";
 				if (filter.fieldtype === "Select") {
 					const options = Array.isArray(filter.options) ? filter.options : String(filter.options || "").split("\n").filter(Boolean);
 					return `<label class="portal-field"><span>${label}</span><select name="${name}" ${filter.reqd ? "required" : ""}>
@@ -1423,6 +1840,7 @@
 				if (!form.reportValidity()) return;
 				const request = ++requestSequence;
 				const values = collectFilters();
+				updateRoute({ filters: values });
 				const submit = form.querySelector('[type="submit"]');
 				submit.disabled = true;
 				target.innerHTML = `<p class="loading-state">Running report…</p>`;
@@ -1464,7 +1882,7 @@
 				});
 				runReport();
 			});
-			currentView = { type: "report", reportName, refresh: runReport, sequence: viewToken };
+			currentView = { type: "report", reportName, filters: collectFilters(), refresh: runReport, sequence: viewToken };
 			await runReport();
 		} catch (error) {
 			if (isCurrentView(viewToken)) {
@@ -1472,7 +1890,7 @@
 				if (!permissionError(error)) {
 					showAlert(`Report unavailable. ${errorMessage(error)}`, {
 						label: "Retry",
-						onClick: () => renderReportView(reportName),
+						onClick: () => renderReportView(reportName, history.state?.smartbuy?.route?.filters || {}),
 					});
 				}
 			}
@@ -1480,41 +1898,40 @@
 	};
 
 	const renderDiscussionForm = (doctype, name) => {
-		beginView({ type: "discussion", doctype, name });
-		const isOpportunity = doctype === "Opportunity";
-		content.innerHTML = section(isOpportunity ? "Add CRM Note" : "Add timeline comment", `Record a ${isOpportunity ? "CRM Note" : "timeline comment"} against ${doctype}: ${name}.`, `
+		if (doctype !== "Opportunity") return renderRecordView(doctype, name);
+		const activeRoute = history.state?.smartbuy?.route;
+		const returnRoute = activeRoute?.type === "record" ? activeRoute.returnRoute : activeRoute;
+		beginView({ type: "discussion", doctype, name, returnRoute });
+		content.innerHTML = section("Add CRM Note", `Record a CRM Note against ${doctype}: ${name}.`, `
 			<form id="portal-comment-form" class="portal-form">
-				<label class="portal-field"><span>${isOpportunity ? "CRM Note" : "Comment"}</span><textarea name="content" required maxlength="10000"></textarea></label>
+				<label class="portal-field"><span>CRM Note</span><textarea name="content" required maxlength="10000"></textarea></label>
 				<div id="comment-feedback" class="form-feedback" role="status" aria-live="polite"></div>
-				<div class="form-actions"><button class="button button-primary" type="submit">Save ${isOpportunity ? "CRM Note" : "comment"}</button>
-					<button class="button button-light" type="button" data-record-doctype="${escapeHtml(doctype)}" data-record-name="${escapeHtml(name)}">Cancel</button></div>
+				<div class="form-actions"><button class="button button-primary" type="submit">Save CRM Note</button>
+					<button class="button button-light" type="button" data-cancel-discussion-doctype="${escapeHtml(doctype)}" data-cancel-discussion-name="${escapeHtml(name)}">Cancel</button></div>
 			</form>`);
 		content.querySelector("#portal-comment-form").addEventListener("submit", async (event) => {
 			event.preventDefault();
 			const form = event.currentTarget;
 			const submit = form.querySelector('[type="submit"]');
 			const feedback = form.querySelector("#comment-feedback");
+			const note = form.elements.content.value.trim();
+			if (!note) {
+				feedback.textContent = "Enter a CRM Note before saving.";
+				return;
+			}
 			submit.disabled = true;
-			feedback.textContent = `Saving ${isOpportunity ? "CRM Note" : "timeline comment"}…`;
+			feedback.textContent = "Saving CRM Note…";
 			try {
-				if (isOpportunity) {
-					const opportunity = await call("frappe.client.get", { doctype, name });
-					await call("run_doc_method", {
-						docs: opportunity,
-						method: "add_note",
-						args: { note: form.elements.content.value },
-					});
-				} else {
-					await call("frappe.desk.form.utils.add_comment", {
-						reference_doctype: doctype,
-						reference_name: name,
-						content: form.elements.content.value,
-						comment_email: frappe.boot?.user?.email || "",
-						comment_by: user.full_name || userName,
-					});
-				}
+				if (!await hasPermission(doctype, "write", name)) throw permissionDenied();
+				const opportunity = await call("frappe.client.get", { doctype, name });
+				await call("run_doc_method", {
+					docs: opportunity,
+					method: "add_note",
+					args: { note },
+				});
+				replaceRoute({ type: "record", doctype, name, returnRoute });
 				await renderRecordView(doctype, name);
-				showAlert(`${isOpportunity ? "CRM Note" : "Timeline comment"} saved.`);
+				showAlert("CRM Note saved.");
 			} catch (error) {
 				feedback.textContent = errorMessage(error);
 				submit.disabled = false;
@@ -1585,8 +2002,25 @@
 	const renderRecordsSection = async (doctype, options = {}) => {
 		const standalone = Boolean(options?.standalone);
 		const viewSequence = Number.isInteger(options?.sequence) ? options.sequence : null;
+		const savedFilters = options?.filters || {};
 		const isActiveView = () => viewSequence === null || isCurrentView(viewSequence);
 		const fields = recordDefinitions[doctype] || ["name", "modified"];
+		let canRead;
+		try {
+			canRead = await hasPermission(doctype, "read");
+		} catch (error) {
+			if (permissionError(error)) {
+				canRead = false;
+			} else {
+				showAlert(`Could not check ${doctype} read permission. ${errorMessage(error)}`);
+				return;
+			}
+		}
+		if (!isActiveView()) return;
+		if (!canRead) {
+			if (standalone) content.innerHTML = emptyState("Access restricted", errorMessage(permissionDenied()));
+			return;
+		}
 		const sectionId = `records-${slugify(doctype)}`;
 		const body = `<div id="${sectionId}" class="loading-state">Loading permitted records…</div>`;
 		const actions = `${deskAction(doctype)}${standalone
@@ -1605,15 +2039,18 @@
 		const target = content.querySelector(`#${sectionId}`);
 		const isActive = () => isActiveView() && target?.isConnected;
 		try {
-			if (!await hasPermission(doctype, "read")) {
-				if (isActive()) target.innerHTML = emptyState("Access restricted", errorMessage(permissionDenied()));
-				return;
-			}
 			if (!isActive()) return;
 			const listFields = await permittedListFields(doctype, fields);
 			const { meta } = await loadMetaBundle(doctype);
 			if (!isActive()) return;
-			const fieldOptions = listFields.map((fieldname) => {
+			const standardFilterFields = (meta.fields || [])
+				.filter((field) => field.in_standard_filter
+					&& !field.hidden
+					&& !["Table", "Table MultiSelect", "Button", "HTML", "Password", "Attach", "Attach Image", "Signature"].includes(field.fieldtype)
+					&& fieldPermission(meta, field, "read", {}))
+				.map((field) => field.fieldname);
+			const filterFields = [...new Set([...listFields, ...standardFilterFields])];
+			const fieldOptions = filterFields.map((fieldname) => {
 				const field = meta.fields?.find((candidate) => candidate.fieldname === fieldname);
 				return `<option value="${escapeHtml(fieldname)}">${escapeHtml(field?.label || formatLabel(fieldname))}</option>`;
 			}).join("");
@@ -1644,20 +2081,41 @@
 			const results = target.querySelector(".record-list-results");
 			const pagination = target.querySelector(".record-list-pagination");
 			const sortFieldSelect = form.querySelector("[data-list-sort-field]");
-			sortFieldSelect.value = listFields.includes("modified") ? "modified" : listFields[0];
-			let page = 0;
+			const defaultSortField = listFields.includes("modified") ? "modified" : listFields[0];
+			const initialFilterField = filterFields.includes(savedFilters.filterField) ? savedFilters.filterField : "";
+			form.querySelector("[data-list-search]").value = typeof savedFilters.query === "string" ? savedFilters.query : "";
+			form.querySelector("[data-list-filter-field]").value = initialFilterField;
+			form.querySelector("[data-list-filter-operator]").value = ["=", "!=", "like", ">", "<"].includes(savedFilters.filterOperator)
+				? savedFilters.filterOperator
+				: "=";
+			form.querySelector("[data-list-filter-value]").value = typeof savedFilters.filterValue === "string" ? savedFilters.filterValue : "";
+			sortFieldSelect.value = filterFields.includes(savedFilters.sortField) ? savedFilters.sortField : defaultSortField;
+			form.querySelector("[data-list-sort-direction]").value = savedFilters.direction === "asc" ? "asc" : "desc";
+			let page = Number.isInteger(savedFilters.page) && savedFilters.page >= 0 ? savedFilters.page : 0;
 			let requestSequence = 0;
+			const persistListState = () => updateRoute({
+				filters: {
+					query: form.querySelector("[data-list-search]").value,
+					filterField: form.querySelector("[data-list-filter-field]").value,
+					filterOperator: form.querySelector("[data-list-filter-operator]").value,
+					filterValue: form.querySelector("[data-list-filter-value]").value,
+					sortField: sortFieldSelect.value,
+					direction: form.querySelector("[data-list-sort-direction]").value,
+					page,
+				},
+			});
 			const loadPage = async (requestedPage = 0) => {
 				page = requestedPage;
+				persistListState();
 				const sequence = ++requestSequence;
 				results.innerHTML = `<div class="loading-state">Loading permitted records…</div>`;
 				const query = form.querySelector("[data-list-search]").value.trim();
 				const selectedFilterField = form.querySelector("[data-list-filter-field]").value;
-				const filterField = listFields.includes(selectedFilterField) ? selectedFilterField : "";
+				const filterField = filterFields.includes(selectedFilterField) ? selectedFilterField : "";
 				const filterOperator = form.querySelector("[data-list-filter-operator]").value;
 				const filterValue = form.querySelector("[data-list-filter-value]").value;
 				const selectedSortField = sortFieldSelect.value;
-				const sortField = listFields.includes(selectedSortField) ? selectedSortField : "modified";
+				const sortField = filterFields.includes(selectedSortField) ? selectedSortField : "modified";
 				const direction = form.querySelector("[data-list-sort-direction]").value === "asc" ? "asc" : "desc";
 				const filters = filterField && filterValue !== ""
 					? [[doctype, filterField, filterOperator, filterOperator === "like" ? `%${filterValue}%` : filterValue]]
@@ -1718,15 +2176,17 @@
 				event.preventDefault();
 				loadPage(0);
 			});
+			form.addEventListener("input", persistListState);
+			form.addEventListener("change", persistListState);
 			form.querySelector("[data-list-reset]").addEventListener("click", () => {
 				form.reset();
-				sortFieldSelect.value = listFields.includes("modified") ? "modified" : listFields[0];
+				sortFieldSelect.value = defaultSortField;
 				loadPage(0);
 			});
 			results.addEventListener("click", (event) => {
 				if (event.target.closest("[data-list-clear]")) {
 					form.reset();
-					sortFieldSelect.value = listFields.includes("modified") ? "modified" : listFields[0];
+					sortFieldSelect.value = defaultSortField;
 					loadPage(0);
 				} else if (event.target.closest("[data-list-new]")) {
 					renderDocumentEditor(doctype);
@@ -1736,27 +2196,28 @@
 				const button = event.target.closest("[data-list-page]");
 				if (button && !button.disabled) loadPage(Number(button.dataset.listPage));
 			});
-			await loadPage(0);
+			await loadPage(page);
 		} catch (error) {
 			if (isActive()) target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Unable to load records", errorMessage(error));
 			if (isActive() && !permissionError(error)) {
 				showAlert(`Records unavailable. ${errorMessage(error)}`, {
 					label: "Retry",
 					onClick: () => standalone
-						? renderRecordsView(doctype)
+						? renderRecordsView(doctype, history.state?.smartbuy?.route?.filters || {})
 						: loadWorkspace(currentWorkspace),
 				});
 			}
 		}
 	};
 
-	const renderRecordsView = async (doctype) => {
+	const renderRecordsView = async (doctype, savedFilters = {}) => {
 		const sequence = beginView({
 			type: "records",
 			doctype,
-			refresh: () => renderRecordsView(doctype),
+			filters: savedFilters,
+			refresh: () => renderRecordsView(doctype, history.state?.smartbuy?.route?.filters || {}),
 		});
-		await renderRecordsSection(doctype, { standalone: true, sequence });
+		await renderRecordsSection(doctype, { standalone: true, sequence, filters: savedFilters });
 	};
 
 	const renderWorkflowActions = async (button) => {
@@ -1976,6 +2437,14 @@
 	};
 
 	const renderFollowupReport = async () => {
+		try {
+			await call("frappe.desk.query_report.get_script", {
+				report_name: "SmartBuy Opportunity Follow-up Status",
+			});
+		} catch (error) {
+			if (!permissionError(error)) showAlert(`Follow-up report is unavailable. ${errorMessage(error)}`);
+			return;
+		}
 		const targetId = "followup-report-content";
 		content.insertAdjacentHTML("beforeend", section(
 			"Opportunity follow-up status",
@@ -2006,13 +2475,17 @@
 		const columns = report?.columns || [];
 		const rows = report?.result || [];
 		if (!rows.length) return emptyState("No report rows", "The report ran successfully and returned no visible records for these filters.");
-		const visibleColumns = columns.filter((column) => column.fieldname).slice(0, 8);
+		const availableColumns = columns.filter((column) => column.fieldname);
+		const nameColumn = availableColumns.find((column) => column.fieldname === "name");
+		const visibleColumns = availableColumns.slice(0, 8);
+		if (nameColumn && !visibleColumns.includes(nameColumn)) visibleColumns.splice(visibleColumns.length - 1, 1, nameColumn);
 		const body = rows.slice(0, 15).map((row) => `<tr>${visibleColumns.map((column) => {
 			const value = row[column.fieldname];
 			const formatted = escapeHtml(value ?? "—");
 			const recordDoctype = column.options || row.doctype;
 			if (column.fieldname === "name" && row.name && recordDoctype) {
-				return `<td><button class="table-action" type="button" aria-label="View ${escapeHtml(recordDoctype)} ${escapeHtml(row.name)}" data-record-doctype="${escapeHtml(recordDoctype)}" data-record-name="${escapeHtml(row.name)}">View</button></td>`;
+				return `<td><button class="table-action record-name-link" type="button" aria-label="View ${escapeHtml(recordDoctype)} ${escapeHtml(row.name)}"
+					data-record-doctype="${escapeHtml(recordDoctype)}" data-record-name="${escapeHtml(row.name)}">${formatted}</button></td>`;
 			}
 			return `<td class="${isNumericColumn(column.fieldname, value) ? "numeric-cell" : ""}">${isStatusField(column.fieldname) ? `<span class="status-pill ${statusClass(value)}">${formatted}</span>` : formatted}</td>`;
 		}).join("")}</tr>`).join("");
@@ -2095,14 +2568,15 @@
 		for (const chart of dashboardCharts) {
 			if (!isCurrentView(sequence)) return;
 			const sectionId = `chart-${slugify(chart.name)}`;
-			content.insertAdjacentHTML("beforeend", section(
-				chart.title,
-				"Read from the saved Dashboard Chart using the signed-in user’s chart and document permissions.",
-				`<div id="${sectionId}" class="loading-state">Loading saved chart…</div>`,
-			));
-			const target = content.querySelector(`#${sectionId}`);
 			try {
-				if (!await hasPermission("Dashboard Chart", "read", chart.name)) throw permissionDenied();
+				if (!await hasPermission("Dashboard Chart", "read", chart.name)
+					|| !await canSearchDoctype(chart.doctype)) continue;
+				content.insertAdjacentHTML("beforeend", section(
+					chart.title,
+					"Read from the saved Dashboard Chart using the signed-in user’s chart and document permissions.",
+					`<div id="${sectionId}" class="loading-state">Loading saved chart…</div>`,
+				));
+				const target = content.querySelector(`#${sectionId}`);
 				const chartDoc = await call("frappe.client.get", { doctype: "Dashboard Chart", name: chart.name });
 				if (!isCurrentView(sequence)) return;
 				const result = await call("frappe.desk.doctype.dashboard_chart.dashboard_chart.get", {
@@ -2113,14 +2587,21 @@
 				const baseFilters = chartDoc.filters_json ? JSON.parse(chartDoc.filters_json) : [];
 				target.innerHTML = renderChart(result, chart, baseFilters);
 			} catch (error) {
+				const target = content.querySelector(`#${sectionId}`);
+				if (permissionError(error)) {
+					target?.closest(".section-card")?.remove();
+					continue;
+				}
+				if (!target) {
+					showAlert(`Chart access could not be checked. ${errorMessage(error)}`);
+					continue;
+				}
 				if (isCurrentView(sequence)) {
-					target.innerHTML = emptyState(permissionError(error) ? "Access restricted" : "Chart unavailable", errorMessage(error));
-					if (!permissionError(error)) {
-						showAlert(`Chart unavailable. ${errorMessage(error)}`, {
-							label: "Retry",
-							onClick: () => loadWorkspace(currentWorkspace),
-						});
-					}
+					target.innerHTML = emptyState("Chart unavailable", errorMessage(error));
+					showAlert(`Chart unavailable. ${errorMessage(error)}`, {
+						label: "Retry",
+						onClick: () => loadWorkspace(currentWorkspace),
+					});
 				}
 			}
 		}
@@ -2267,9 +2748,22 @@
 						}));
 						return checked.filter(Boolean);
 					}
+					if (doctype === "DocType") {
+						const checked = await Promise.all(list.map(async (row) => {
+							if (!await canSearchDoctype(row.value)) return null;
+							return {
+								kind: "doctype",
+								kindLabel: "Document type",
+								doctype,
+								name: row.value,
+								label: row.label || row.value,
+							};
+						}));
+						return checked.filter(Boolean);
+					}
 					return list.map((row) => ({
-						kind: doctype === "DocType" ? "doctype" : "record",
-						kindLabel: doctype === "DocType" ? "Settings" : "Record",
+						kind: "record",
+						kindLabel: "Record",
 						doctype,
 						name: row.value,
 						label: row.label || row.value,
@@ -2373,6 +2867,14 @@
 	};
 
 	const renderCommissionReport = async () => {
+		try {
+			await call("frappe.desk.query_report.get_script", {
+				report_name: "SmartBuy Monthly Sales Commission",
+			});
+		} catch (error) {
+			if (!permissionError(error)) showAlert(`Commission report is unavailable. ${errorMessage(error)}`);
+			return;
+		}
 		const monthDate = new Date().toISOString().slice(0, 10);
 		const sectionId = "commission-report-content";
 		content.insertAdjacentHTML("beforeend", section(
@@ -2477,9 +2979,9 @@
 		if (!isCurrentView(sequence)) return;
 		if (workspace === "admin") await renderAdminSettings(page.settings, sequence);
 		if (!isCurrentView(sequence)) return;
-		if (workspace === "selling") renderAnalyticsEntry("Sales Analytics", "Sales Analytics by Customer Group", sequence);
+		if (workspace === "selling") await renderAnalyticsEntry("Sales Analytics", "Sales Analytics by Customer Group", sequence);
 		if (!isCurrentView(sequence)) return;
-		if (workspace === "buying") renderAnalyticsEntry("Purchase Analytics", "Purchase Analytics by Supplier", sequence);
+		if (workspace === "buying") await renderAnalyticsEntry("Purchase Analytics", "Purchase Analytics by Supplier", sequence);
 		if (!isCurrentView(sequence)) return;
 		await Promise.all(page.doctypes.map((doctype) => renderRecordsSection(doctype, { sequence })));
 		if (!isCurrentView(sequence)) return;
@@ -2555,11 +3057,11 @@
 		document.querySelector("#workspace-description").textContent = pageDefinitions[workspace.id]?.description || "";
 		switch (route.type) {
 			case "workspace": return loadWorkspace(workspace.id);
-			case "records": return renderRecordsView(route.doctype);
+			case "records": return renderRecordsView(route.doctype, route.filters || {});
 			case "record": return renderRecordView(route.doctype, route.name);
 			case "doctype": return renderDocTypeView(route.doctype);
 			case "discussion": return renderDiscussionForm(route.doctype, route.name);
-			case "report": return renderReportView(route.reportName);
+			case "report": return renderReportView(route.reportName, route.filters || {});
 			case "chart": return renderSavedChartView(route.name);
 			case "profile": return renderProfile();
 			case "cardRows": return openCardDrilldown({ dataset: { cardName: route.cardName } });
@@ -2716,6 +3218,17 @@
 			if (mapButton) return mapRecord(mapButton);
 			const commentButton = event.target.closest("[data-add-comment-doctype]");
 			if (commentButton) return renderDiscussionForm(commentButton.dataset.addCommentDoctype, commentButton.dataset.addCommentName);
+			const cancelDiscussion = event.target.closest("[data-cancel-discussion-doctype]");
+			if (cancelDiscussion) {
+				const { cancelDiscussionDoctype: doctype, cancelDiscussionName: name } = cancelDiscussion.dataset;
+				replaceRoute({
+					type: "record",
+					doctype,
+					name,
+					returnRoute: history.state?.smartbuy?.route?.returnRoute,
+				});
+				return renderRecordView(doctype, name);
+			}
 			const eventButton = event.target.closest("[data-add-event-doctype]");
 			if (eventButton) return renderMeetingForm(eventButton.dataset.addEventDoctype, eventButton.dataset.addEventName);
 			const submitButton = event.target.closest("[data-submit-doctype]");
@@ -2734,6 +3247,16 @@
 			if (chartButton) return renderSavedChartView(chartButton.dataset.openChart);
 			const chartDrilldownButton = event.target.closest("[data-chart-doctype]");
 			if (chartDrilldownButton) return openChartDrilldown(chartDrilldownButton);
+			const recordBack = event.target.closest("[data-record-back]");
+			if (recordBack) {
+				const returnRoute = history.state?.smartbuy?.route?.returnRoute;
+				if (returnRoute) {
+					replaceRoute(returnRoute);
+					return restorePortalRoute({ user: userName, route: returnRoute });
+				}
+				loadWorkspace(recordBack.dataset.returnWorkspace);
+				return;
+			}
 			const returnButton = event.target.closest("[data-return-workspace]");
 			if (returnButton) return loadWorkspace(returnButton.dataset.returnWorkspace);
 			const recordLink = event.target.closest("[data-record-doctype][data-record-name]");
